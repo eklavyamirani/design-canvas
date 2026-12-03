@@ -1,0 +1,312 @@
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Excalidraw, LiveCollaborationTrigger } from '@excalidraw/excalidraw';
+import type { ExcalidrawImperativeAPI, ExcalidrawInitialDataState } from '@excalidraw/excalidraw/types';
+import type { SyncedElement } from '../../shared/protocol';
+import { Collab } from '../collab/Collab';
+import type { SavedScene } from '../storage';
+import { Cast, MAYA, PRIYA, SAM, YOU, peerColor, type CastOptions } from './cast';
+import { DemoSocket } from './peer';
+import { DemoServer, fingerprint, type Conflict } from './server';
+import './demo.css';
+
+const INITIAL_LATENCY_MS = 150;
+
+type Demo = { server: DemoServer; cast: Cast };
+
+// The collaboration demo (?demo): a room whose server and other people are
+// simulated in this page. Nothing is sent anywhere or saved; the drawing it
+// started from (if any) is a copy.
+export default function DemoEditor({ seed, children }: { seed: SavedScene | null; children: ReactNode }) {
+  const [api, setApi] = useState<ExcalidrawImperativeAPI | null>(null);
+  const [demo, setDemo] = useState<Demo | null>(null);
+  const [theme, setTheme] = useState<string>('light');
+  const [open, setOpen] = useState(() => window.innerWidth >= 640);
+  const collab = useRef<Collab | null>(null);
+  const initial = useMemo<ExcalidrawInitialDataState>(
+    () =>
+      seed
+        ? { ...seed, appState: { ...seed.appState, name: 'Collaboration demo' }, scrollToContent: true }
+        : {
+            appState: {
+              theme: window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
+              name: 'Collaboration demo',
+            },
+          },
+    [seed],
+  );
+
+  useEffect(() => {
+    if (!api) return;
+    const server = new DemoServer({ latencyMs: INITIAL_LATENCY_MS });
+    const cast = new Cast(server, { mayaEdits: true, mayaContests: false });
+    const session = new Collab('demo', api, () => {}, () => new DemoSocket(server, YOU) as unknown as WebSocket);
+    collab.current = session;
+    session.start();
+    cast.start();
+    setDemo({ server, cast });
+    return () => {
+      cast.stop();
+      session.stop();
+      server.stop();
+      collab.current = null;
+      setDemo(null);
+    };
+  }, [api]);
+
+  return (
+    <div className="demo-root" data-theme={theme}>
+      <Excalidraw
+        excalidrawAPI={setApi}
+        initialData={initial}
+        isCollaborating
+        onChange={(_elements, appState, files) => {
+          if (appState.theme !== theme) setTheme(appState.theme);
+          collab.current?.onChange(files);
+        }}
+        onPointerUpdate={(payload) => collab.current?.onPointerUpdate(payload)}
+        renderTopRightUI={() => <LiveCollaborationTrigger isCollaborating onSelect={() => setOpen((was) => !was)} />}
+      >
+        {children}
+      </Excalidraw>
+      {demo && api && <DemoPanel demo={demo} api={api} open={open} setOpen={setOpen} />}
+    </div>
+  );
+}
+
+const PEOPLE = [
+  { peer: YOU, role: 'editing' },
+  { peer: MAYA, role: 'editing your shapes' },
+  { peer: PRIYA, role: 'viewing, following you' },
+  { peer: SAM, role: 'viewing' },
+];
+
+function DemoPanel({
+  demo,
+  api,
+  open,
+  setOpen,
+}: {
+  demo: Demo;
+  api: ExcalidrawImperativeAPI;
+  open: boolean;
+  setOpen: (open: boolean) => void;
+}) {
+  const { server, cast } = demo;
+  const [, render] = useState(0);
+  const [latency, setLatency] = useState(server.latencyMs);
+  const [options, setOptions] = useState<CastOptions>(cast.options);
+
+  // Copies converge a moment after each edit, so look again a few times a second.
+  useEffect(() => {
+    const rerender = () => render((n) => n + 1);
+    const unsubscribe = server.subscribe(rerender);
+    const timer = window.setInterval(rerender, 250);
+    return () => {
+      unsubscribe();
+      window.clearInterval(timer);
+    };
+  }, [server]);
+
+  const setOption = (change: Partial<CastOptions>) => {
+    const next = { ...options, ...change };
+    cast.options = next;
+    setOptions(next);
+  };
+
+  const mayaOnline = cast.maya.link.online;
+  const reference = fingerprint(server.elements.values());
+  const copies = [
+    { name: 'You', id: YOU.id, fingerprint: fingerprint(api.getSceneElementsIncludingDeleted()) },
+    { name: 'Server', id: null, fingerprint: reference },
+    ...cast.peers.map((peer) => ({ name: peer.peer.name, id: peer.peer.id, fingerprint: fingerprint(peer.replica.values()) })),
+  ];
+  const behind = copies.filter((copy) => copy.fingerprint !== reference).length;
+
+  if (!open) {
+    return (
+      <button type="button" className="demo-pill" onClick={() => setOpen(true)}>
+        <span className={`demo-sync-dot ${behind === 0 ? 'ok' : 'busy'}`} />
+        Demo · {PEOPLE.length} people
+      </button>
+    );
+  }
+
+  return (
+    <aside className="demo-panel" aria-label="Collaboration demo">
+      <header>
+        <div>
+          <strong>Collaboration demo</strong>
+          <p>Simulated in this tab. Nothing is sent or saved.</p>
+        </div>
+        <button type="button" className="demo-icon" aria-label="Minimise" onClick={() => setOpen(false)}>
+          –
+        </button>
+      </header>
+
+      <section>
+        <ul className="demo-people">
+          {PEOPLE.map(({ peer, role }) => (
+            <li key={peer.id}>
+              <span className="demo-dot" style={{ background: peerColor(peer.id) }} />
+              <span className="demo-name">{peer.name}</span>
+              <span className="demo-role">{peer === MAYA && !mayaOnline ? 'offline, still editing' : role}</span>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section className="demo-controls">
+        <label className="demo-range">
+          <span>
+            Network delay <output>{latency} ms</output>
+          </span>
+          <input
+            type="range"
+            min={0}
+            max={1500}
+            step={50}
+            value={latency}
+            onChange={(event) => {
+              const value = Number(event.target.value);
+              server.latencyMs = value;
+              setLatency(value);
+            }}
+          />
+        </label>
+        <label className="demo-check">
+          <input type="checkbox" checked={options.mayaEdits} onChange={(event) => setOption({ mayaEdits: event.target.checked })} />
+          Maya edits
+        </label>
+        <label className="demo-check">
+          <input
+            type="checkbox"
+            checked={options.mayaContests}
+            disabled={!options.mayaEdits}
+            onChange={(event) => setOption({ mayaContests: event.target.checked })}
+          />
+          Maya grabs whatever you select
+        </label>
+        <button type="button" onClick={() => cast.maya.link.setOnline(!mayaOnline)}>
+          {mayaOnline ? "Cut Maya's connection" : 'Reconnect Maya'}
+        </button>
+      </section>
+
+      <section>
+        <h3>Copies of the drawing</h3>
+        <p className={`demo-sync ${behind === 0 ? 'ok' : 'busy'}`}>
+          <span className={`demo-sync-dot ${behind === 0 ? 'ok' : 'busy'}`} />
+          {behind === 0 ? `All ${copies.length} copies match` : `${behind} of ${copies.length} catching up`}
+        </p>
+        <ul className="demo-copies">
+          {copies.map((copy) => (
+            <li key={copy.name} className={copy.fingerprint === reference ? 'ok' : 'busy'}>
+              {copy.id && <span className="demo-dot" style={{ background: peerColor(copy.id) }} />}
+              {copy.name}
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section>
+        <h3>Concurrent edits</h3>
+        <Conflicts server={server} api={api} />
+        <details>
+          <summary>How they resolve</summary>
+          <p>
+            Every element carries a <code>version</code>, bumped on each edit, and a random <code>versionNonce</code>.
+            Each copy (yours, the server's, everyone else's) keeps an incoming edit only if its version is higher, or
+            the same with a lower nonce. The rule gives the same answer whatever order edits arrive in, so every copy
+            ends up identical without locking anything.
+          </p>
+          <p>
+            It works per element: when two people change the same element at once, one whole edit is kept and the
+            other is dropped, even if they changed different things.
+          </p>
+        </details>
+      </section>
+    </aside>
+  );
+}
+
+function Conflicts({ server, api }: { server: DemoServer; api: ExcalidrawImperativeAPI }) {
+  // A shape's label is an element of its own, so dragging a labelled shape
+  // conflicts twice. Show the shape's entry only.
+  const all = server.recentConflicts();
+  const listed = new Set(all.map((conflict) => conflict.elementId));
+  const conflicts = all
+    .filter((conflict) => {
+      const container = server.elements.get(conflict.elementId)?.containerId;
+      return !(typeof container === 'string' && listed.has(container));
+    })
+    .slice(0, 6);
+  if (conflicts.length === 0) {
+    return (
+      <p className="demo-empty">
+        None yet. Drag a shape while Maya is moving it, or turn on <em>Maya grabs whatever you select</em>.
+      </p>
+    );
+  }
+  const focus = (id: string) => {
+    const element = api.getSceneElements().find((candidate) => candidate.id === id);
+    if (element) api.scrollToContent(element, { animate: true });
+  };
+  return (
+    <ol className="demo-conflicts">
+      {conflicts.map((conflict) => (
+        <li key={conflict.key}>
+          <button type="button" onClick={() => focus(conflict.elementId)}>
+            <ConflictText conflict={conflict} elements={server.elements} />
+          </button>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function ConflictText({ conflict, elements }: { conflict: Conflict; elements: Map<string, SyncedElement> }) {
+  const { kept, lost, keptVersion, lostVersion, reason, count } = conflict;
+  return (
+    <>
+      <span className="demo-conflict-head">
+        <span className="demo-dot" style={{ background: peerColor(kept) }} />
+        <span className="demo-dot" style={{ background: peerColor(lost) }} />
+        {capitalise(person(kept))} and {person(lost)} changed {describe(conflict.elementId, elements)} at once
+        {count > 1 && <span className="demo-count"> ×{count}</span>}
+      </span>
+      <span className="demo-conflict-why">
+        Kept {possessive(kept)}:{' '}
+        {reason === 'version'
+          ? `higher version (v${keptVersion.version} over v${lostVersion.version})`
+          : `both v${keptVersion.version}, lower versionNonce breaks the tie`}
+      </span>
+    </>
+  );
+}
+
+function person(id: string): string {
+  return id === YOU.id ? 'you' : ([MAYA, PRIYA, SAM].find((peer) => peer.id === id)?.name ?? 'someone');
+}
+
+function possessive(id: string): string {
+  return id === YOU.id ? 'yours' : `${person(id)}'s`;
+}
+
+function capitalise(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+function describe(id: string, elements: Map<string, SyncedElement>): string {
+  const element = elements.get(id);
+  if (!element) return 'a shape';
+  const type = String(element.type);
+  if (type === 'text') return `the text “${truncate(String(element.text ?? ''))}”`;
+  for (const other of elements.values()) {
+    if (other.containerId === id && !other.isDeleted) return `the ${type} “${truncate(String(other.text ?? ''))}”`;
+  }
+  return `${/^[aeiou]/.test(type) ? 'an' : 'a'} ${type}`;
+}
+
+function truncate(text: string): string {
+  const line = text.split('\n')[0];
+  return line.length > 18 ? `${line.slice(0, 17)}…` : line;
+}

@@ -41,6 +41,21 @@ The server trusts the platform's sign-in headers (`X-Auth-Request-User`,
 `-Preferred-Username`, `-Email`; Traefik replaces client copies) and accepts
 WebSockets and new rooms only from its own origin (`ALLOWED_ORIGIN`).
 
+## Collaboration demo
+
+`?demo` (menu: *Collaboration demo*, which takes a copy of the current
+drawing) shows rooms at work with nobody else signed in, in either build.
+Everything runs in the tab; nothing is sent or saved. `src/demo/server.ts`
+simulates the collab server (the same merge rule as `server/`, with an
+adjustable network delay), and the editor talks to it through the real
+`Collab` class. Three simulated people join: Maya edits (she moves and
+recolours your shapes and adds notes; she can be told to go for whatever you
+select, or cut off to edit offline and merge on reconnecting), Priya follows
+your cursor, and Sam looks around with the laser pointer. The demo panel shows
+whether every copy of the drawing (yours, the server's, each person's) has
+converged, and lists concurrent edits to the same element with which one was
+kept and why.
+
 ## Commands
 
 ```sh

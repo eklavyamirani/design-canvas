@@ -1,0 +1,298 @@
+/* The collaboration demo's panel, over the canvas. Follows Excalidraw's theme
+   (data-theme on .demo-root), not the system's. */
+.demo-root {
+  --demo-bg: #ffffff;
+  --demo-fg: #1b1b1f;
+  --demo-muted: #5c5c66;
+  --demo-border: #e0e0e6;
+  --demo-hover: #f1f0ff;
+  --demo-accent: #6965db;
+  --demo-ok: #2f9e44;
+  --demo-busy: #e8590c;
+  height: 100%;
+  position: relative;
+}
+
+.demo-root[data-theme='dark'] {
+  --demo-bg: #232329;
+  --demo-fg: #e3e3e8;
+  --demo-muted: #a3a3ad;
+  --demo-border: #3a3a43;
+  --demo-hover: #2e2d39;
+  --demo-accent: #a8a5ff;
+  --demo-ok: #69db7c;
+  --demo-busy: #ffa94d;
+}
+
+.demo-panel,
+.demo-pill {
+  position: absolute;
+  right: 1rem;
+  bottom: 4.5rem;
+  z-index: 10;
+  font: 0.8125rem/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
+  color: var(--demo-fg);
+  background: var(--demo-bg);
+  border: 1px solid var(--demo-border);
+  border-radius: 0.75rem;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.12);
+}
+
+.demo-panel {
+  width: 20rem;
+  max-width: calc(100% - 2rem);
+  max-height: calc(100% - 10rem);
+  overflow-y: auto;
+  box-sizing: border-box;
+}
+
+.demo-pill {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  cursor: pointer;
+}
+
+.demo-panel header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.75rem 0.875rem 0.5rem;
+}
+
+.demo-panel header p,
+.demo-empty {
+  margin: 0.125rem 0 0;
+  color: var(--demo-muted);
+}
+
+.demo-panel section {
+  padding: 0.625rem 0.875rem;
+  border-top: 1px solid var(--demo-border);
+}
+
+.demo-panel h3 {
+  margin: 0 0 0.375rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--demo-muted);
+}
+
+.demo-panel ul,
+.demo-panel ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.demo-panel button {
+  color: inherit;
+  font: inherit;
+}
+
+.demo-icon {
+  width: 1.75rem;
+  height: 1.75rem;
+  border: 0;
+  border-radius: 0.375rem;
+  background: none;
+  cursor: pointer;
+  font-size: 1rem;
+}
+
+.demo-icon:hover {
+  background: var(--demo-hover);
+}
+
+.demo-dot {
+  display: inline-block;
+  flex: none;
+  width: 0.625rem;
+  height: 0.625rem;
+  border-radius: 50%;
+  border: 1px solid rgb(0 0 0 / 0.15);
+}
+
+.demo-people li {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.125rem 0;
+}
+
+.demo-name {
+  font-weight: 600;
+}
+
+.demo-role {
+  color: var(--demo-muted);
+}
+
+.demo-controls {
+  display: grid;
+  gap: 0.375rem;
+}
+
+.demo-range {
+  display: grid;
+  gap: 0.125rem;
+}
+
+.demo-range span {
+  display: flex;
+  justify-content: space-between;
+}
+
+.demo-range output {
+  color: var(--demo-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.demo-range input {
+  width: 100%;
+  accent-color: var(--demo-accent);
+}
+
+.demo-check {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.demo-check input {
+  accent-color: var(--demo-accent);
+}
+
+.demo-controls > button {
+  margin-top: 0.25rem;
+  padding: 0.4rem 0.6rem;
+  border: 1px solid var(--demo-border);
+  border-radius: 0.5rem;
+  background: var(--demo-bg);
+  cursor: pointer;
+}
+
+.demo-controls > button:hover {
+  background: var(--demo-hover);
+}
+
+.demo-sync {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0 0 0.375rem;
+  font-weight: 600;
+}
+
+.demo-sync.ok {
+  color: var(--demo-ok);
+}
+
+.demo-sync.busy {
+  color: var(--demo-busy);
+}
+
+.demo-sync-dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+}
+
+.demo-sync-dot.ok {
+  background: var(--demo-ok);
+}
+
+.demo-sync-dot.busy {
+  background: var(--demo-busy);
+}
+
+.demo-copies {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+
+.demo-copies li {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.125rem 0.5rem;
+  border-radius: 999px;
+  border: 1px solid var(--demo-border);
+  font-size: 0.75rem;
+}
+
+.demo-copies li.busy {
+  border-color: var(--demo-busy);
+  color: var(--demo-busy);
+}
+
+.demo-conflicts li + li {
+  margin-top: 0.25rem;
+}
+
+.demo-conflicts button {
+  display: grid;
+  gap: 0.125rem;
+  width: 100%;
+  padding: 0.375rem 0.5rem;
+  border: 0;
+  border-radius: 0.5rem;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+
+.demo-conflicts button:hover {
+  background: var(--demo-hover);
+}
+
+.demo-conflict-head .demo-dot + .demo-dot {
+  margin-left: -0.25rem;
+  margin-right: 0.375rem;
+}
+
+.demo-count {
+  color: var(--demo-muted);
+}
+
+.demo-conflict-why {
+  color: var(--demo-muted);
+  font-size: 0.75rem;
+}
+
+.demo-panel details {
+  margin-top: 0.5rem;
+}
+
+.demo-panel summary {
+  cursor: pointer;
+  color: var(--demo-accent);
+}
+
+.demo-panel details p {
+  margin: 0.375rem 0 0;
+  color: var(--demo-muted);
+}
+
+.demo-panel code {
+  font-size: 0.75rem;
+}
+
+/* Excalidraw's phone layout has a toolbar along the bottom. */
+@media (max-width: 640px) {
+  .demo-panel,
+  .demo-pill {
+    right: 0.5rem;
+    bottom: 6.5rem;
+  }
+
+  .demo-panel {
+    max-width: calc(100% - 1rem);
+    max-height: calc(100% - 12rem);
+  }
+}
