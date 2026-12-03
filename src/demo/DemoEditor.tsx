@@ -229,7 +229,16 @@ function DemoPanel({
 }
 
 function Conflicts({ server, api }: { server: DemoServer; api: ExcalidrawImperativeAPI }) {
-  const conflicts = server.recentConflicts().slice(0, 6);
+  // A shape's label is an element of its own, so dragging a labelled shape
+  // conflicts twice. Show the shape's entry only.
+  const all = server.recentConflicts();
+  const listed = new Set(all.map((conflict) => conflict.elementId));
+  const conflicts = all
+    .filter((conflict) => {
+      const container = server.elements.get(conflict.elementId)?.containerId;
+      return !(typeof container === 'string' && listed.has(container));
+    })
+    .slice(0, 6);
   if (conflicts.length === 0) {
     return (
       <p className="demo-empty">
