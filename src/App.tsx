@@ -8,6 +8,7 @@ import type {
 import { ROOM_ID } from '../shared/protocol';
 import { Collab, createRoom, roomUrl, type Status } from './collab/Collab';
 import { COLLAB, COLLAB_URL } from './config';
+import DemoEditor from './demo/DemoEditor';
 import { openOnPlatform, receiveFromPages } from './handoff';
 import { loadScene, saveScene, type SavedScene } from './storage';
 
@@ -15,9 +16,11 @@ const SAVE_DELAY_MS = 400;
 
 // Pages of the platform build, relative to the base path: "" is the solo
 // drawing, r/<id> a shared room, new starts a room (from the Pages build).
-type Route = { kind: 'solo' } | { kind: 'room'; id: string } | { kind: 'new' };
+// ?demo, in either build, is the collaboration demo (src/demo/).
+type Route = { kind: 'solo' } | { kind: 'room'; id: string } | { kind: 'new' } | { kind: 'demo' };
 
 function currentRoute(): Route {
+  if (new URLSearchParams(location.search).has('demo')) return { kind: 'demo' };
   if (!COLLAB) return { kind: 'solo' };
   const path = location.pathname.slice(import.meta.env.BASE_URL.length);
   if (path === 'new') return { kind: 'new' };
@@ -60,6 +63,8 @@ export default function App() {
   const [route, setRoute] = useState(currentRoute);
   // Handed from the solo drawing (or the Pages build) to the room it starts.
   const [seed, setSeed] = useState<{ roomId: string; scene: SavedScene | null } | null>(null);
+  // A copy of the solo drawing, for the demo to start from.
+  const [demoSeed, setDemoSeed] = useState<SavedScene | null>(null);
 
   useEffect(() => {
     const onPop = () => setRoute(currentRoute());
@@ -73,16 +78,34 @@ export default function App() {
     go(`r/${id}`, route.kind === 'new');
   };
 
+  const startDemo = (scene: SavedScene) => {
+    setDemoSeed(scene);
+    go('?demo');
+  };
+
   if (route.kind === 'new') return <NewRoom start={startRoom} />;
+  if (route.kind === 'demo') {
+    return (
+      <DemoEditor seed={demoSeed}>
+        <Menu leave={() => go('')} leaveLabel="Leave demo" />
+      </DemoEditor>
+    );
+  }
   if (route.kind === 'room') {
     const scene = seed?.roomId === route.id ? seed.scene : null;
     return <RoomEditor key={route.id} roomId={route.id} seed={scene} />;
   }
-  return <SoloEditor share={COLLAB ? startRoom : null} />;
+  return <SoloEditor share={COLLAB ? startRoom : null} demo={startDemo} />;
 }
 
 // The drawing kept in this browser (IndexedDB), as before rooms existed.
-function SoloEditor({ share }: { share: ((scene: SavedScene) => Promise<void>) | null }) {
+function SoloEditor({
+  share,
+  demo,
+}: {
+  share: ((scene: SavedScene) => Promise<void>) | null;
+  demo: (scene: SavedScene) => void;
+}) {
   // Created once so StrictMode's double render doesn't read the database twice.
   const initial = useMemo(soloData, []);
   const [api, setApi] = useState<ExcalidrawImperativeAPI | null>(null);
@@ -155,7 +178,7 @@ function SoloEditor({ share }: { share: ((scene: SavedScene) => Promise<void>) |
         ) : null
       }
     >
-      <Menu />
+      <Menu demo={() => api && demo(snapshot(api))} />
     </Excalidraw>
   );
 }
@@ -226,8 +249,9 @@ function RoomEditor({ roomId, seed }: { roomId: string; seed: SavedScene | null 
   );
 }
 
-// Excalidraw's own menu, without its social links, plus leaving a room.
-function Menu({ leave }: { leave?: () => void }) {
+// Excalidraw's own menu, without its social links, plus leaving a room (or
+// the demo) and starting the demo.
+function Menu({ leave, leaveLabel = 'Leave room', demo }: { leave?: () => void; leaveLabel?: string; demo?: () => void }) {
   return (
     <MainMenu>
       <MainMenu.DefaultItems.LoadScene />
@@ -237,7 +261,8 @@ function Menu({ leave }: { leave?: () => void }) {
       <MainMenu.DefaultItems.SearchMenu />
       <MainMenu.DefaultItems.Help />
       <MainMenu.DefaultItems.ClearCanvas />
-      {leave && <MainMenu.Item onSelect={leave}>Leave room</MainMenu.Item>}
+      {demo && <MainMenu.Item onSelect={demo}>Collaboration demo</MainMenu.Item>}
+      {leave && <MainMenu.Item onSelect={leave}>{leaveLabel}</MainMenu.Item>}
       <MainMenu.Separator />
       <MainMenu.DefaultItems.ToggleTheme />
       <MainMenu.DefaultItems.ChangeCanvasBackground />

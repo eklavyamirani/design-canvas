@@ -27,6 +27,10 @@ const SEND_INTERVAL_MS = 50;
 const POINTER_INTERVAL_MS = 40;
 const RETRY_MAX_MS = 15_000;
 
+// Opens the connection to the collab server. The demo (src/demo/) passes one
+// that connects to a server simulated in the page instead.
+export type OpenSocket = (url: URL) => WebSocket;
+
 export function roomUrl(roomId: string): string {
   return new URL(`r/${roomId}`, new URL(import.meta.env.BASE_URL, location.origin)).href;
 }
@@ -70,6 +74,7 @@ export class Collab {
     readonly roomId: string,
     private api: ExcalidrawImperativeAPI,
     private onStatus: (status: Status) => void,
+    private openSocket: OpenSocket = (url) => new WebSocket(url),
   ) {}
 
   start(): void {
@@ -112,7 +117,7 @@ export class Collab {
     this.onStatus('connecting');
     const url = new URL(apiUrl(`rooms/${this.roomId}/ws`));
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(url);
+    const ws = this.openSocket(url);
     this.ws = ws;
     ws.onmessage = (event) => this.receive(JSON.parse(event.data as string) as ServerMessage);
     ws.onopen = () => {
