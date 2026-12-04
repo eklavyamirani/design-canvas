@@ -40,6 +40,76 @@ export type Conflict = {
 const BURST_MS = 2_500;
 const CONFLICTS_KEPT = 30;
 
+// One message crossing one link, for the demo's "Behind the scenes" pane: the
+// copy that was sent (as the far end receives it) and what became of it.
+export type Wire = {
+  seq: number;
+  // up: from the peer to the server; down: from the server to the peer.
+  dir: 'up' | 'down';
+  // The peer at the other end of the link.
+  peer: string;
+  message: ClientMessage | ServerMessage;
+  sentAt: number;
+  // When it arrives (in flight) or arrived (delivered).
+  arriveAt?: number;
+  // held: the link is offline and it waits to be sent; dropped: cursor moves
+  // made offline, and anything still queued when someone leaves.
+  state: 'in-flight' | 'held' | 'delivered' | 'dropped';
+  // A message the server relays: the one it received that caused it.
+  cause?: number;
+  // An update the server received: what it did with each element.
+  verdicts?: Verdict[];
+};
+
+// The server's decision on one element of an update it received.
+export type Verdict = {
+  id: string;
+  version: number;
+  versionNonce: number;
+  kept: boolean;
+  reason: Reason;
+  // The version the server had when it arrived, and who wrote it.
+  had?: Versioned & { writer?: string };
+  // Its writer is someone else and the sender had not received it.
+  concurrent: boolean;
+};
+
+export type Reason =
+  | 'new element'
+  | 'higher version'
+  | 'same version, lower versionNonce'
+  | 'older version'
+  | 'same version, higher versionNonce'
+  | 'already has it';
+
+// Every edit to one element that reached the server, kept or not.
+export type Revision = Versioned & {
+  seq: number;
+  at: number;
+  writer: string;
+  kept: boolean;
+  reason: Reason;
+  concurrent: boolean;
+};
+
+const WIRES_KEPT = 400;
+// Cursor moves are many times more frequent; kept apart so they don't push
+// the edits out.
+const POINTER_WIRES_KEPT = 150;
+const REVISIONS_KEPT = 40;
+
+export function judge(incoming: Versioned, current: Versioned | undefined): { kept: boolean; reason: Reason } {
+  if (!current) return { kept: true, reason: 'new element' };
+  if (incoming.version !== current.version) {
+    return incoming.version > current.version
+      ? { kept: true, reason: 'higher version' }
+      : { kept: false, reason: 'older version' };
+  }
+  if (incoming.versionNonce < current.versionNonce) return { kept: true, reason: 'same version, lower versionNonce' };
+  if (incoming.versionNonce > current.versionNonce) return { kept: false, reason: 'same version, higher versionNonce' };
+  return { kept: false, reason: 'already has it' };
+}
+
 export type Link = {
   send(message: ClientMessage): void;
   // Offline, messages wait at both ends and arrive in order once back online,
@@ -51,31 +121,35 @@ export type Link = {
 };
 
 // Delivers messages after a delay, in the order they were sent, like one
-// direction of a WebSocket. Each message is copied, as if serialised.
-class Pipe<T> {
-  private queue: { at: number; message: T }[] = [];
-  private held: T[] = [];
+// direction of a WebSocket. Each message is copied, as if serialised, and
+// recorded as a Wire.
+type Queued<T> = { at: number; message: T; wire: Wire };
+
+class Pipe<T extends ClientMessage | ServerMessage> {
+  private queue: Queued<T>[] = [];
+  private held: Queued<T>[] = [];
   private timer: ReturnType<typeof setTimeout> | undefined;
   online = true;
   private delayMs: () => number;
-  private deliver: (message: T) => void;
+  private deliver: (message: T, wire: Wire) => void;
   private droppedOffline: (message: T) => boolean;
+  private record: (message: T, cause: number | undefined) => Wire;
 
-  constructor(delayMs: () => number, deliver: (message: T) => void, droppedOffline: (message: T) => boolean) {
+  constructor(
+    delayMs: () => number,
+    deliver: (message: T, wire: Wire) => void,
+    droppedOffline: (message: T) => boolean,
+    record: (message: T, cause: number | undefined) => Wire,
+  ) {
     this.delayMs = delayMs;
     this.deliver = deliver;
     this.droppedOffline = droppedOffline;
+    this.record = record;
   }
 
-  push(message: T): void {
+  push(message: T, cause?: number): void {
     const copy = structuredClone(message);
-    if (!this.online) {
-      if (!this.droppedOffline(copy)) this.held.push(copy);
-      return;
-    }
-    const tail = this.queue.at(-1)?.at ?? 0;
-    this.queue.push({ at: Math.max(Date.now() + this.delayMs(), tail), message: copy });
-    this.schedule();
+    this.enqueue({ at: 0, message: copy, wire: this.record(copy, cause) });
   }
 
   setOnline(online: boolean): void {
@@ -83,13 +157,32 @@ class Pipe<T> {
     if (!online) return;
     const held = this.held;
     this.held = [];
-    for (const message of held) this.push(message);
+    for (const item of held) this.enqueue(item);
   }
 
   stop(): void {
     clearTimeout(this.timer);
+    for (const item of [...this.queue, ...this.held]) item.wire.state = 'dropped';
     this.queue = [];
     this.held = [];
+  }
+
+  private enqueue(item: Queued<T>): void {
+    if (!this.online) {
+      if (this.droppedOffline(item.message)) {
+        item.wire.state = 'dropped';
+      } else {
+        item.wire.state = 'held';
+        this.held.push(item);
+      }
+      return;
+    }
+    const tail = this.queue.at(-1)?.at ?? 0;
+    item.at = Math.max(Date.now() + this.delayMs(), tail);
+    item.wire.state = 'in-flight';
+    item.wire.arriveAt = item.at;
+    this.queue.push(item);
+    this.schedule();
   }
 
   private schedule(): void {
@@ -97,7 +190,12 @@ class Pipe<T> {
     this.timer = setTimeout(() => {
       this.timer = undefined;
       const now = Date.now();
-      while (this.queue.length > 0 && this.queue[0].at <= now) this.deliver(this.queue.shift()!.message);
+      while (this.queue.length > 0 && this.queue[0].at <= now) {
+        const item = this.queue.shift()!;
+        item.wire.state = 'delivered';
+        item.wire.arriveAt = now;
+        this.deliver(item.message, item.wire);
+      }
       this.schedule();
     }, Math.max(0, this.queue[0].at - Date.now()));
   }
@@ -122,11 +220,52 @@ export class DemoServer {
   private conflicts: Conflict[] = [];
   private nextKey = 1;
   private listeners = new Set<() => void>();
+  private wires: Wire[] = [];
+  private pointerWires: Wire[] = [];
+  private nextSeq = 1;
+  private revisions = new Map<string, Revision[]>();
+  readonly startedAt = Date.now();
   // One way, so a round trip takes twice this.
   latencyMs: number;
 
   constructor({ latencyMs = 150 } = {}) {
     this.latencyMs = latencyMs;
+  }
+
+  // The sequence number of the last message sent.
+  get lastSeq(): number {
+    return this.nextSeq - 1;
+  }
+
+  // Messages on every link, newest last; cursor moves only if asked for.
+  wireLog(withPointers = false): Wire[] {
+    if (!withPointers) return this.wires;
+    return [...this.wires, ...this.pointerWires].sort((a, b) => a.seq - b.seq);
+  }
+
+  // Every edit to an element that reached the server, oldest first.
+  history(id: string): readonly Revision[] {
+    return this.revisions.get(id) ?? [];
+  }
+
+  isOnline(peer: string): boolean {
+    return this.connections.get(peer)?.toServer.online ?? false;
+  }
+
+  peers(): Peer[] {
+    return [...this.connections.values()].map((connection) => connection.peer);
+  }
+
+  private wire(dir: Wire['dir'], peer: string, message: ClientMessage | ServerMessage, cause?: number): Wire {
+    const wire: Wire = { seq: this.nextSeq++, dir, peer, message, sentAt: Date.now(), state: 'in-flight', cause };
+    if (message.type === 'pointer') {
+      this.pointerWires.push(wire);
+      if (this.pointerWires.length > POINTER_WIRES_KEPT) this.pointerWires.shift();
+    } else {
+      this.wires.push(wire);
+      if (this.wires.length > WIRES_KEPT) this.wires.shift();
+    }
+    return wire;
   }
 
   connect(peer: Peer, deliver: (message: ServerMessage) => void): Link {
@@ -135,8 +274,9 @@ export class DemoServer {
       seen: new Map(),
       toServer: new Pipe<ClientMessage>(
         () => this.latencyMs,
-        (message) => this.connections.get(peer.id) === connection && this.receive(connection, message),
+        (message, wire) => this.connections.get(peer.id) === connection && this.receive(connection, message, wire),
         (message) => message.type === 'pointer',
+        (message, cause) => this.wire('up', peer.id, message, cause),
       ),
       toPeer: new Pipe<ServerMessage>(
         () => this.latencyMs,
@@ -148,6 +288,7 @@ export class DemoServer {
           deliver(message);
         },
         (message) => message.type === 'pointer',
+        (message, cause) => this.wire('down', peer.id, message, cause),
       ),
     };
     for (const other of this.connections.values()) other.toPeer.push({ type: 'peer-joined', peer });
@@ -202,12 +343,12 @@ export class DemoServer {
     return this.conflicts;
   }
 
-  private receive(from: Connection, message: ClientMessage): void {
+  private receive(from: Connection, message: ClientMessage, wire: Wire): void {
     switch (message.type) {
       case 'update':
-        return this.update(from, message.elements);
+        return this.update(from, message.elements, wire);
       case 'pointer':
-        return this.relay(from, {
+        return this.relay(from, wire.seq, {
           type: 'pointer',
           from: from.peer.id,
           pointer: message.pointer,
@@ -216,17 +357,18 @@ export class DemoServer {
         });
       case 'files':
         for (const file of message.files) this.files.set(file.id, file);
-        return this.relay(from, { type: 'files', files: message.files });
+        return this.relay(from, wire.seq, { type: 'files', files: message.files });
       case 'file-request':
         for (const id of message.ids) {
           const file = this.files.get(id);
-          if (file) from.toPeer.push({ type: 'files', files: [file] });
+          if (file) from.toPeer.push({ type: 'files', files: [file] }, wire.seq);
         }
     }
   }
 
-  private update(from: Connection, elements: SyncedElement[]): void {
+  private update(from: Connection, elements: SyncedElement[], wire: Wire): void {
     const accepted: SyncedElement[] = [];
+    const verdicts: Verdict[] = [];
     for (const element of elements) {
       const current = this.elements.get(element.id);
       const writer = this.writers.get(element.id);
@@ -236,14 +378,42 @@ export class DemoServer {
         writer !== from.peer.id &&
         (from.seen.get(element.id) ?? 0) < current.version;
       const won = wins(element, current);
+      const { reason } = judge(element, current);
+      verdicts.push({
+        id: element.id,
+        version: element.version,
+        versionNonce: element.versionNonce,
+        kept: won,
+        reason,
+        had: current && { version: current.version, versionNonce: current.versionNonce, writer },
+        concurrent,
+      });
+      this.revise(element.id, {
+        seq: wire.seq,
+        at: Date.now(),
+        writer: from.peer.id,
+        version: element.version,
+        versionNonce: element.versionNonce,
+        kept: won,
+        reason,
+        concurrent,
+      });
       if (concurrent) this.recordConflict(element.id, from.peer.id, writer, won, element, current);
       if (!won) continue;
       this.elements.set(element.id, element);
       this.writers.set(element.id, from.peer.id);
       accepted.push(element);
     }
-    if (accepted.length > 0) this.relay(from, { type: 'update', elements: accepted });
+    wire.verdicts = verdicts;
+    if (accepted.length > 0) this.relay(from, wire.seq, { type: 'update', elements: accepted });
     this.emit();
+  }
+
+  private revise(id: string, revision: Revision): void {
+    const list = this.revisions.get(id) ?? [];
+    list.push(revision);
+    if (list.length > REVISIONS_KEPT) list.shift();
+    this.revisions.set(id, list);
   }
 
   private recordConflict(
@@ -282,9 +452,9 @@ export class DemoServer {
     if ((connection.seen.get(element.id) ?? 0) < element.version) connection.seen.set(element.id, element.version);
   }
 
-  private relay(from: Connection, message: ServerMessage): void {
+  private relay(from: Connection, cause: number, message: ServerMessage): void {
     for (const connection of this.connections.values()) {
-      if (connection !== from) connection.toPeer.push(message);
+      if (connection !== from) connection.toPeer.push(message, cause);
     }
   }
 
