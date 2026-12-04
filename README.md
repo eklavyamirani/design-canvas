@@ -56,6 +56,23 @@ whether every copy of the drawing (yours, the server's, each person's) has
 converged, and lists concurrent edits to the same element with which one was
 kept and why.
 
+**Behind the scenes** (a button in the demo panel, or `?demo&debug` to open it
+straight away) shows what the demo's server sees, read from it directly:
+
+- **Messages**: every message on each link as it was sent, with the network
+  drawn above it (messages in flight move along the links; a cut link holds
+  them). An edit the server received says what it did with each element (kept
+  or dropped, the rule that decided, whether it was concurrent) and whom it
+  relayed it to; opened, it shows the message's JSON, with the fields the merge
+  reads first.
+- **Server document**: the room as the server holds it, one row per element
+  with its `version`, `versionNonce` and writer, as a table or as JSON. An
+  element (clicked there, or selected on the canvas) shows every copy of it
+  (yours, the server's, each person's) and every edit to it that reached the
+  server, kept or dropped.
+
+Pause freezes both, to talk through a moment.
+
 ## Commands
 
 ```sh

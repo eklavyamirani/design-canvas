@@ -7,6 +7,8 @@ import type { SavedScene } from '../storage';
 import { Cast, MAYA, PRIYA, SAM, YOU, peerColor, type CastOptions } from './cast';
 import { DemoSocket } from './peer';
 import { DemoServer, fingerprint, type Conflict } from './server';
+import DebugPane from './DebugPane';
+import { capitalise, describe, person, possessive } from './names';
 import './demo.css';
 
 const INITIAL_LATENCY_MS = 150;
@@ -21,6 +23,12 @@ export default function DemoEditor({ seed, children }: { seed: SavedScene | null
   const [demo, setDemo] = useState<Demo | null>(null);
   const [theme, setTheme] = useState<string>('light');
   const [open, setOpen] = useState(() => window.innerWidth >= 640);
+  // ?demo&debug opens "Behind the scenes" straight away.
+  const [debug, setDebug] = useState(() => new URLSearchParams(location.search).has('debug'));
+  // The element "Behind the scenes" shows: the last one clicked there, or
+  // selected on the canvas.
+  const [focus, setFocus] = useState<string | null>(null);
+  const selection = useRef('');
   const collab = useRef<Collab | null>(null);
   const initial = useMemo<ExcalidrawInitialDataState>(
     () =>
@@ -55,20 +63,47 @@ export default function DemoEditor({ seed, children }: { seed: SavedScene | null
 
   return (
     <div className="demo-root" data-theme={theme}>
-      <Excalidraw
-        excalidrawAPI={setApi}
-        initialData={initial}
-        isCollaborating
-        onChange={(_elements, appState, files) => {
-          if (appState.theme !== theme) setTheme(appState.theme);
-          collab.current?.onChange(files);
-        }}
-        onPointerUpdate={(payload) => collab.current?.onPointerUpdate(payload)}
-        renderTopRightUI={() => <LiveCollaborationTrigger isCollaborating onSelect={() => setOpen((was) => !was)} />}
-      >
-        {children}
-      </Excalidraw>
-      {demo && api && <DemoPanel demo={demo} api={api} open={open} setOpen={setOpen} />}
+      <div className="demo-stage">
+        <Excalidraw
+          excalidrawAPI={setApi}
+          initialData={initial}
+          isCollaborating
+          onChange={(_elements, appState, files) => {
+            if (appState.theme !== theme) setTheme(appState.theme);
+            const selected = Object.keys(appState.selectedElementIds);
+            const key = selected.join(',');
+            if (key !== selection.current) {
+              selection.current = key;
+              if (selected.length === 1) setFocus(selected[0]);
+            }
+            collab.current?.onChange(files);
+          }}
+          onPointerUpdate={(payload) => collab.current?.onPointerUpdate(payload)}
+          renderTopRightUI={() => <LiveCollaborationTrigger isCollaborating onSelect={() => setOpen((was) => !was)} />}
+        >
+          {children}
+        </Excalidraw>
+        {demo && api && (
+          <DemoPanel
+            demo={demo}
+            api={api}
+            open={open}
+            setOpen={setOpen}
+            debug={debug}
+            toggleDebug={() => setDebug((was) => !was)}
+          />
+        )}
+      </div>
+      {debug && demo && api && (
+        <DebugPane
+          server={demo.server}
+          cast={demo.cast}
+          api={api}
+          focus={focus}
+          setFocus={setFocus}
+          onClose={() => setDebug(false)}
+        />
+      )}
     </div>
   );
 }
@@ -85,11 +120,15 @@ function DemoPanel({
   api,
   open,
   setOpen,
+  debug,
+  toggleDebug,
 }: {
   demo: Demo;
   api: ExcalidrawImperativeAPI;
   open: boolean;
   setOpen: (open: boolean) => void;
+  debug: boolean;
+  toggleDebug: () => void;
 }) {
   const { server, cast } = demo;
   const [, render] = useState(0);
@@ -189,6 +228,9 @@ function DemoPanel({
         <button type="button" onClick={() => cast.maya.link.setOnline(!mayaOnline)}>
           {mayaOnline ? "Cut Maya's connection" : 'Reconnect Maya'}
         </button>
+        <button type="button" aria-pressed={debug} onClick={toggleDebug}>
+          {debug ? 'Hide behind the scenes' : 'Behind the scenes: messages and server'}
+        </button>
       </section>
 
       <section>
@@ -281,32 +323,4 @@ function ConflictText({ conflict, elements }: { conflict: Conflict; elements: Ma
       </span>
     </>
   );
-}
-
-function person(id: string): string {
-  return id === YOU.id ? 'you' : ([MAYA, PRIYA, SAM].find((peer) => peer.id === id)?.name ?? 'someone');
-}
-
-function possessive(id: string): string {
-  return id === YOU.id ? 'yours' : `${person(id)}'s`;
-}
-
-function capitalise(text: string): string {
-  return text.charAt(0).toUpperCase() + text.slice(1);
-}
-
-function describe(id: string, elements: Map<string, SyncedElement>): string {
-  const element = elements.get(id);
-  if (!element) return 'a shape';
-  const type = String(element.type);
-  if (type === 'text') return `the text “${truncate(String(element.text ?? ''))}”`;
-  for (const other of elements.values()) {
-    if (other.containerId === id && !other.isDeleted) return `the ${type} “${truncate(String(other.text ?? ''))}”`;
-  }
-  return `${/^[aeiou]/.test(type) ? 'an' : 'a'} ${type}`;
-}
-
-function truncate(text: string): string {
-  const line = text.split('\n')[0];
-  return line.length > 18 ? `${line.slice(0, 17)}…` : line;
 }
