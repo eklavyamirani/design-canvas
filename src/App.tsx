@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Excalidraw, LiveCollaborationTrigger, MainMenu } from '@excalidraw/excalidraw';
 import type {
   ExcalidrawImperativeAPI,
@@ -7,8 +7,7 @@ import type {
 } from '@excalidraw/excalidraw/types';
 import { ROOM_ID } from '../shared/protocol';
 import { Collab, createRoom, roomUrl, type Status } from './collab/Collab';
-import { COLLAB, COLLAB_URL } from './config';
-import DemoEditor from './demo/DemoEditor';
+import { COLLAB, COLLAB_URL, DEMO } from './config';
 import { openOnPlatform, receiveFromPages } from './handoff';
 import { loadScene, saveScene, type SavedScene } from './storage';
 
@@ -16,11 +15,16 @@ const SAVE_DELAY_MS = 400;
 
 // Pages of the platform build, relative to the base path: "" is the solo
 // drawing, r/<id> a shared room, new starts a room (from the Pages build).
-// ?demo, in either build, is the collaboration demo (src/demo/).
+// ?demo, in the Pages build, is the collaboration demo (src/demo/).
 type Route = { kind: 'solo' } | { kind: 'room'; id: string } | { kind: 'new' } | { kind: 'demo' };
 
+// Loaded when it is opened. This is DEMO, written out: the bundler only drops
+// the import (and PGlite with it) from the platform build when the test is on
+// import.meta.env itself.
+const DemoEditor = import.meta.env.VITE_COLLAB !== 'on' ? lazy(() => import('./demo/DemoEditor')) : null;
+
 function currentRoute(): Route {
-  if (new URLSearchParams(location.search).has('demo')) return { kind: 'demo' };
+  if (DEMO && new URLSearchParams(location.search).has('demo')) return { kind: 'demo' };
   if (!COLLAB) return { kind: 'solo' };
   const path = location.pathname.slice(import.meta.env.BASE_URL.length);
   if (path === 'new') return { kind: 'new' };
@@ -84,18 +88,20 @@ export default function App() {
   };
 
   if (route.kind === 'new') return <NewRoom start={startRoom} />;
-  if (route.kind === 'demo') {
+  if (route.kind === 'demo' && DemoEditor) {
     return (
-      <DemoEditor seed={demoSeed}>
-        <Menu leave={() => go('')} leaveLabel="Leave demo" />
-      </DemoEditor>
+      <Suspense fallback={null}>
+        <DemoEditor seed={demoSeed}>
+          <Menu leave={() => go('')} leaveLabel="Leave demo" />
+        </DemoEditor>
+      </Suspense>
     );
   }
   if (route.kind === 'room') {
     const scene = seed?.roomId === route.id ? seed.scene : null;
     return <RoomEditor key={route.id} roomId={route.id} seed={scene} />;
   }
-  return <SoloEditor share={COLLAB ? startRoom : null} demo={startDemo} />;
+  return <SoloEditor share={COLLAB ? startRoom : null} demo={DEMO ? startDemo : null} />;
 }
 
 // The drawing kept in this browser (IndexedDB), as before rooms existed.
@@ -104,7 +110,7 @@ function SoloEditor({
   demo,
 }: {
   share: ((scene: SavedScene) => Promise<void>) | null;
-  demo: (scene: SavedScene) => void;
+  demo: ((scene: SavedScene) => void) | null;
 }) {
   // Created once so StrictMode's double render doesn't read the database twice.
   const initial = useMemo(soloData, []);
@@ -178,7 +184,7 @@ function SoloEditor({
         ) : null
       }
     >
-      <Menu demo={() => api && demo(snapshot(api))} />
+      <Menu demo={demo ? () => api && demo(snapshot(api)) : undefined} />
     </Excalidraw>
   );
 }

@@ -44,7 +44,9 @@ WebSockets and new rooms only from its own origin (`ALLOWED_ORIGIN`).
 ## Collaboration demo
 
 `?demo` (menu: *Collaboration demo*, which takes a copy of the current
-drawing) shows rooms at work with nobody else signed in, in either build.
+drawing) shows rooms at work with nobody else signed in. It is in the Pages
+build (and plain `npm run dev`), not the platform build, which is behind the
+sign-in it exists to avoid.
 Everything runs in the tab, and nothing is sent anywhere. `src/demo/server.ts`
 simulates the collab server (the same merge rule as `server/`, with an
 adjustable network delay), and the editor talks to it through the real
@@ -67,8 +69,7 @@ every half second, as the server does. Starting the demo from the menu starts
 the room over from the drawing; *Start over with an empty room* empties it.
 PGlite is loaded only by the demo (about 3.5 MB compressed, once); if it can't
 open (a private window that blocks IndexedDB, say), the demo keeps the room in
-memory instead and says so. WebAssembly needs `'wasm-unsafe-eval'` in the
-platform build's CSP (`deploy/nginx.conf`); it doesn't allow `eval`.
+memory instead and says so.
 
 **Behind the scenes** (a button in the demo panel, or `?demo&debug` to open it
 straight away) shows what the demo's server sees, read from it directly:
