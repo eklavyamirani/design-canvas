@@ -45,7 +45,7 @@ WebSockets and new rooms only from its own origin (`ALLOWED_ORIGIN`).
 
 `?demo` (menu: *Collaboration demo*, which takes a copy of the current
 drawing) shows rooms at work with nobody else signed in, in either build.
-Everything runs in the tab; nothing is sent or saved. `src/demo/server.ts`
+Everything runs in the tab, and nothing is sent anywhere. `src/demo/server.ts`
 simulates the collab server (the same merge rule as `server/`, with an
 adjustable network delay), and the editor talks to it through the real
 `Collab` class. Three simulated people join: Maya edits (she moves and
@@ -55,6 +55,21 @@ your cursor, and Sam looks around with the laser pointer. The demo panel shows
 whether every copy of the drawing (yours, the server's, each person's) has
 converged, and lists concurrent edits to the same element with which one was
 kept and why.
+
+In the Pages build (and plain `npm run dev`), the demo's server keeps the
+room in Postgres running in the browser:
+[PGlite](https://pglite.dev) (Postgres compiled to WebAssembly), stored in
+the browser's IndexedDB (`design-canvas-demo`), so the room is still there
+after a reload and never leaves the browser. It is the collab server's schema
+and SQL, not a copy of them: the page runs the migrations in
+`server/migrations/` and the statements in `shared/sql.ts`, which
+`server/src/store.ts` runs on the real database, and writes edits in batches
+every half second, as the server does. Starting the demo from the menu starts
+the room over from the drawing; *Start over with an empty room* empties it.
+PGlite is loaded only by the demo (about 3.5 MB compressed, once); if it can't
+open (a private window that blocks IndexedDB, say), the demo keeps the room in
+memory instead and says so. The platform build keeps the demo's room in
+memory and leaves PGlite out, so its CSP needn't allow WebAssembly.
 
 **Behind the scenes** (a button in the demo panel, or `?demo&debug` to open it
 straight away) shows what the demo's server sees, read from it directly:
@@ -70,8 +85,13 @@ straight away) shows what the demo's server sees, read from it directly:
   element (clicked there, or selected on the canvas) shows every copy of it
   (yours, the server's, each person's) and every edit to it that reached the
   server, kept or dropped.
+- **Database**: the room's tables (`rooms`, `room_elements`, `room_files`) as
+  they are in the database, every statement the room ran against them (a
+  batch write says how many elements it wrote and how many the `where` kept
+  back as not newer), and a box to run SQL of your own against this browser's
+  copy.
 
-Pause freezes both, to talk through a moment.
+Pause freezes all three, to talk through a moment.
 
 ## Commands
 
