@@ -12,6 +12,9 @@ export default defineConfig({
     // Excalidraw is one large library; the default 500 kB warning is noise.
     chunkSizeWarningLimit: 2500,
   },
+  // The collaboration demo's database (src/demo/browserDb.ts): PGlite loads
+  // its WebAssembly and data files next to itself, which pre-bundling breaks.
+  optimizeDeps: { exclude: ['@electric-sql/pglite'] },
   server: {
     // `npm run dev:collab`: the collab server (server/, `npm run dev`) on
     // :8787. The platform sign-in sets the identity headers in production;

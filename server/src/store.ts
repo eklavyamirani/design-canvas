@@ -1,5 +1,6 @@
 import pg from 'pg';
 import type { SyncedElement, SyncedFile } from '../../shared/protocol.ts';
+import { SQL } from '../../shared/sql.ts';
 import { wins } from './merge.ts';
 
 // Where rooms live between sessions. Postgres in the platform (DATABASE_URL);
@@ -78,50 +79,35 @@ export class PgStore implements Store {
   }
 
   async createRoom(id: string, createdBy: string): Promise<void> {
-    await this.pool.query('insert into rooms (id, created_by) values ($1, $2)', [id, createdBy]);
+    await this.pool.query(SQL.createRoom, [id, createdBy]);
   }
 
   async roomExists(id: string): Promise<boolean> {
-    const result = await this.pool.query('select 1 from rooms where id = $1', [id]);
+    const result = await this.pool.query(SQL.roomExists, [id]);
     return result.rowCount === 1;
   }
 
   async loadElements(roomId: string): Promise<SyncedElement[]> {
-    const result = await this.pool.query<{ data: SyncedElement }>(
-      'select data from room_elements where room_id = $1',
-      [roomId],
-    );
+    const result = await this.pool.query<{ data: SyncedElement }>(SQL.loadElements, [roomId]);
     return result.rows.map((row) => row.data);
   }
 
   async saveElements(roomId: string, elements: SyncedElement[]): Promise<void> {
     if (elements.length === 0) return;
-    // One statement per flush. The WHERE is wins() in SQL, so a slow flush
-    // can never overwrite a newer element saved in between. Callers pass each
-    // id at most once (ON CONFLICT can't update a row twice).
-    await this.pool.query(
-      `insert into room_elements (room_id, id, version, version_nonce, data)
-       select $1, e->>'id', (e->>'version')::bigint, (e->>'versionNonce')::bigint, e
-       from jsonb_array_elements($2::jsonb) as e
-       on conflict (room_id, id) do update
-         set version = excluded.version, version_nonce = excluded.version_nonce, data = excluded.data
-         where excluded.version > room_elements.version
-            or (excluded.version = room_elements.version
-                and excluded.version_nonce < room_elements.version_nonce)`,
-      [roomId, JSON.stringify(elements)],
-    );
-    await this.pool.query('update rooms set updated_at = now() where id = $1', [roomId]);
+    // SQL.saveElements: one statement per flush, wins() in its WHERE.
+    await this.pool.query(SQL.saveElements, [roomId, JSON.stringify(elements)]);
+    await this.pool.query(SQL.touchRoom, [roomId]);
   }
 
   async fileIds(roomId: string): Promise<string[]> {
-    const result = await this.pool.query<{ id: string }>('select id from room_files where room_id = $1', [roomId]);
+    const result = await this.pool.query<{ id: string }>(SQL.fileIds, [roomId]);
     return result.rows.map((row) => row.id);
   }
 
   async loadFiles(roomId: string, ids: string[]): Promise<SyncedFile[]> {
     if (ids.length === 0) return [];
     const result = await this.pool.query<{ id: string; mime_type: string; data_url: string; created: string }>(
-      'select id, mime_type, data_url, created from room_files where room_id = $1 and id = any($2)',
+      SQL.loadFiles,
       [roomId, ids],
     );
     return result.rows.map((row) => ({
@@ -133,12 +119,7 @@ export class PgStore implements Store {
   }
 
   async saveFile(roomId: string, file: SyncedFile): Promise<void> {
-    // A file id is a hash of its content, so a second copy is the same file.
-    await this.pool.query(
-      `insert into room_files (room_id, id, mime_type, data_url, created)
-       values ($1, $2, $3, $4, $5) on conflict do nothing`,
-      [roomId, file.id, file.mimeType, file.dataURL, file.created],
-    );
+    await this.pool.query(SQL.saveFile, [roomId, file.id, file.mimeType, file.dataURL, file.created]);
   }
 
   async close(): Promise<void> {

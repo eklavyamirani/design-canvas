@@ -7,17 +7,24 @@ import type { SavedScene } from '../storage';
 import { Cast, MAYA, PRIYA, SAM, YOU, peerColor, type CastOptions } from './cast';
 import { DemoSocket } from './peer';
 import { DemoServer, fingerprint, type Conflict } from './server';
+import type { DemoStore } from './db';
 import DebugPane from './DebugPane';
 import { capitalise, describe, person, possessive } from './names';
 import './demo.css';
 
 const INITIAL_LATENCY_MS = 150;
+// The demo's one room, in the database in this browser.
+export const DEMO_ROOM = 'collaboration-demo';
 
-type Demo = { server: DemoServer; cast: Cast };
+// store: the database the room is kept in; null if it could not be opened
+// (storeError says why), and the room is then in memory only.
+type Demo = { server: DemoServer; cast: Cast; store: DemoStore | null; storeError: string | null };
 
 // The collaboration demo (?demo): a room whose server and other people are
-// simulated in this page. Nothing is sent anywhere or saved; the drawing it
-// started from (if any) is a copy.
+// simulated in this page. The room is kept in Postgres running in this
+// browser (src/demo/db.ts), with the collab server's schema: nothing is sent
+// anywhere. Started from the menu, the room starts over from a copy of the
+// drawing; reloaded, it carries on where it was.
 export default function DemoEditor({ seed, children }: { seed: SavedScene | null; children: ReactNode }) {
   const [api, setApi] = useState<ExcalidrawImperativeAPI | null>(null);
   const [demo, setDemo] = useState<Demo | null>(null);
@@ -45,21 +52,54 @@ export default function DemoEditor({ seed, children }: { seed: SavedScene | null
 
   useEffect(() => {
     if (!api) return;
-    const server = new DemoServer({ latencyMs: INITIAL_LATENCY_MS });
-    const cast = new Cast(server, { mayaEdits: true, mayaContests: false });
-    const session = new Collab('demo', api, () => {}, () => new DemoSocket(server, YOU) as unknown as WebSocket);
-    collab.current = session;
-    session.start();
-    cast.start();
-    setDemo({ server, cast });
+    let cancelled = false;
+    let stop = () => {};
+    void (async () => {
+      const server = new DemoServer({ latencyMs: INITIAL_LATENCY_MS });
+      let store: DemoStore | null = null;
+      let storeError: string | null = null;
+      try {
+        store = await (await import('./browserDb')).openBrowserStore();
+        if (cancelled) return;
+        // From the menu, with a drawing: start the room over from it.
+        if (seed) await store.resetRoom(DEMO_ROOM);
+        if (!(await store.roomExists(DEMO_ROOM))) await store.createRoom(DEMO_ROOM, YOU.id);
+        await server.open(store, DEMO_ROOM);
+      } catch (error) {
+        storeError = error instanceof Error ? error.message : String(error);
+        store = null;
+      }
+      if (cancelled) return;
+      const cast = new Cast(server, { mayaEdits: true, mayaContests: false });
+      const session = new Collab('demo', api, () => {}, () => new DemoSocket(server, YOU) as unknown as WebSocket);
+      collab.current = session;
+      session.start();
+      cast.start();
+      setDemo({ server, cast, store, storeError });
+      stop = () => {
+        cast.stop();
+        session.stop();
+        server.stop();
+        collab.current = null;
+      };
+    })();
     return () => {
-      cast.stop();
-      session.stop();
-      server.stop();
-      collab.current = null;
+      cancelled = true;
+      stop();
       setDemo(null);
     };
+    // The seed is read once, when the demo starts.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api]);
+
+  // Start the room over, empty: nothing waiting to be written survives.
+  const startOver = async () => {
+    if (!demo?.store) return;
+    demo.cast.stop();
+    demo.server.stop({ save: false });
+    await demo.store.resetRoom(DEMO_ROOM);
+    location.replace(location.href);
+  };
 
   return (
     <div className="demo-root" data-theme={theme}>
@@ -91,6 +131,7 @@ export default function DemoEditor({ seed, children }: { seed: SavedScene | null
             setOpen={setOpen}
             debug={debug}
             toggleDebug={() => setDebug((was) => !was)}
+            startOver={startOver}
           />
         )}
       </div>
@@ -98,6 +139,8 @@ export default function DemoEditor({ seed, children }: { seed: SavedScene | null
         <DebugPane
           server={demo.server}
           cast={demo.cast}
+          store={demo.store}
+          storeError={demo.storeError}
           api={api}
           focus={focus}
           setFocus={setFocus}
@@ -122,6 +165,7 @@ function DemoPanel({
   setOpen,
   debug,
   toggleDebug,
+  startOver,
 }: {
   demo: Demo;
   api: ExcalidrawImperativeAPI;
@@ -129,6 +173,7 @@ function DemoPanel({
   setOpen: (open: boolean) => void;
   debug: boolean;
   toggleDebug: () => void;
+  startOver: () => void;
 }) {
   const { server, cast } = demo;
   const [, render] = useState(0);
@@ -175,7 +220,12 @@ function DemoPanel({
       <header>
         <div>
           <strong>Collaboration demo</strong>
-          <p>Simulated in this tab. Nothing is sent or saved.</p>
+          <p>
+            {demo.store
+              ? 'Simulated in this tab, kept in a database in this browser. Nothing is sent anywhere.'
+              : 'Simulated in this tab. Nothing is sent or saved.'}
+          </p>
+          {demo.storeError && <p className="demo-warning">The browser database didn’t open ({demo.storeError}), so the room is in memory only.</p>}
         </div>
         <button type="button" className="demo-icon" aria-label="Minimise" onClick={() => setOpen(false)}>
           –
@@ -229,8 +279,13 @@ function DemoPanel({
           {mayaOnline ? "Cut Maya's connection" : 'Reconnect Maya'}
         </button>
         <button type="button" aria-pressed={debug} onClick={toggleDebug}>
-          {debug ? 'Hide behind the scenes' : 'Behind the scenes: messages and server'}
+          {debug ? 'Hide behind the scenes' : 'Behind the scenes: messages, server, database'}
         </button>
+        {demo.store && (
+          <button type="button" className="demo-subtle" onClick={startOver}>
+            Start over with an empty room
+          </button>
+        )}
       </section>
 
       <section>

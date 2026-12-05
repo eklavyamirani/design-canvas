@@ -4,6 +4,8 @@ import { wins, type SyncedElement } from '../../shared/protocol';
 import { MAYA, PRIYA, SAM, YOU, peerColor, type Cast } from './cast';
 import { labelsOf, nameOf, personName } from './names';
 import type { DemoServer, Revision, Verdict, Wire } from './server';
+import type { DemoStore } from './db';
+import DatabaseTab from './DatabaseTab';
 
 // "Behind the scenes": every message that crosses the demo's simulated
 // network, what the server did with each edit, and the room as the server
@@ -12,18 +14,20 @@ import type { DemoServer, Revision, Verdict, Wire } from './server';
 const PEOPLE = [YOU, MAYA, PRIYA, SAM];
 const LIST_MAX = 200;
 
-type Tab = 'messages' | 'document';
+type Tab = 'messages' | 'document' | 'database';
 
 type Props = {
   server: DemoServer;
   cast: Cast;
+  store: DemoStore | null;
+  storeError: string | null;
   api: ExcalidrawImperativeAPI;
   focus: string | null;
   setFocus: (id: string | null) => void;
   onClose: () => void;
 };
 
-export default function DebugPane({ server, cast, api, focus, setFocus, onClose }: Props) {
+export default function DebugPane({ server, cast, store, storeError, api, focus, setFocus, onClose }: Props) {
   const [tab, setTab] = useState<Tab>('messages');
   // Paused, the lists stop at the last message sent before the pause, and the
   // document is the one the server held then.
@@ -76,13 +80,18 @@ export default function DebugPane({ server, cast, api, focus, setFocus, onClose 
         <button type="button" role="tab" aria-selected={tab === 'document'} onClick={() => setTab('document')}>
           Server document <span className="dbg-count">{(frozen?.elements ?? server.elements).size}</span>
         </button>
+        <button type="button" role="tab" aria-selected={tab === 'database'} onClick={() => setTab('database')}>
+          Database
+        </button>
       </div>
       {frozen && (
         <p className="dbg-paused">
           Paused at message #{frozen.seq}. {server.lastSeq - frozen.seq} sent since.
         </p>
       )}
-      {tab === 'messages' ? (
+      {tab === 'database' ? (
+        <DatabaseTab store={store} storeError={storeError} server={server} paused={frozen !== null} />
+      ) : tab === 'messages' ? (
         <Messages server={server} frozenSeq={frozen?.seq ?? null} clearedAt={clearedAt} openElement={openElement} />
       ) : (
         <Document

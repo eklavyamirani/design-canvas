@@ -36,6 +36,21 @@ export type Conflict = {
   last: number;
 };
 
+// Where the room is kept between visits (src/demo/db.ts): the collab
+// server's Store, for one room.
+export interface RoomStore {
+  loadElements(roomId: string): Promise<SyncedElement[]>;
+  saveElements(roomId: string, elements: SyncedElement[]): Promise<void>;
+  fileIds(roomId: string): Promise<string[]>;
+  loadFiles(roomId: string, ids: string[]): Promise<SyncedFile[]>;
+  saveFile(roomId: string, file: SyncedFile): Promise<void>;
+}
+
+// As server/src/rooms.ts: edits are written in batches, half a second after
+// the first one, and a failed batch is tried again.
+const FLUSH_DELAY_MS = 500;
+const FLUSH_RETRY_MS = 5_000;
+
 // Concurrent edits to one element within this long of each other are one entry.
 const BURST_MS = 2_500;
 const CONFLICTS_KEPT = 30;
@@ -227,9 +242,60 @@ export class DemoServer {
   readonly startedAt = Date.now();
   // One way, so a round trip takes twice this.
   latencyMs: number;
+  private store: RoomStore | null = null;
+  private roomId = '';
+  // Accepted edits not yet written, by element.
+  private dirty = new Map<string, SyncedElement>();
+  private flushTimer: ReturnType<typeof setTimeout> | undefined;
+  private flushing: Promise<void> = Promise.resolve();
+  // The last batch written, for "Behind the scenes".
+  lastFlush: { at: number; count: number; error?: string } | null = null;
 
   constructor({ latencyMs = 150 } = {}) {
     this.latencyMs = latencyMs;
+  }
+
+  // Load the room from a store and keep writing to it, as the collab server
+  // does. Before anyone connects.
+  async open(store: RoomStore, roomId: string): Promise<void> {
+    this.store = store;
+    this.roomId = roomId;
+    const [elements, fileIds] = await Promise.all([store.loadElements(roomId), store.fileIds(roomId)]);
+    for (const element of elements) this.elements.set(element.id, element);
+    for (const file of await store.loadFiles(roomId, fileIds)) this.files.set(file.id, file);
+  }
+
+  get pendingWrites(): number {
+    return this.dirty.size;
+  }
+
+  // Serialised, so batches reach the store in order.
+  flush(): Promise<void> {
+    this.flushing = this.flushing.then(async () => {
+      const store = this.store;
+      if (!store || this.dirty.size === 0) return;
+      const batch = this.dirty;
+      this.dirty = new Map();
+      try {
+        await store.saveElements(this.roomId, [...batch.values()]);
+        this.lastFlush = { at: Date.now(), count: batch.size };
+      } catch (error) {
+        this.lastFlush = { at: Date.now(), count: batch.size, error: String(error) };
+        // Put them back unless a newer edit has replaced them meanwhile.
+        for (const [id, element] of batch) if (!this.dirty.has(id)) this.dirty.set(id, element);
+        this.scheduleFlush(FLUSH_RETRY_MS);
+      }
+      this.emit();
+    });
+    return this.flushing;
+  }
+
+  private scheduleFlush(delay: number): void {
+    if (!this.store || this.flushTimer !== undefined) return;
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = undefined;
+      void this.flush();
+    }, delay);
   }
 
   // The sequence number of the last message sent.
@@ -323,7 +389,13 @@ export class DemoServer {
     };
   }
 
-  stop(): void {
+  // save: write what is not written yet (leaving the demo); not when the
+  // room is about to be started over.
+  stop({ save = true } = {}): void {
+    clearTimeout(this.flushTimer);
+    this.flushTimer = undefined;
+    if (save) void this.flush();
+    else this.dirty.clear();
     for (const connection of this.connections.values()) {
       connection.toServer.stop();
       connection.toPeer.stop();
@@ -356,7 +428,10 @@ export class DemoServer {
           selectedElementIds: message.selectedElementIds,
         });
       case 'files':
-        for (const file of message.files) this.files.set(file.id, file);
+        for (const file of message.files) {
+          if (!this.files.has(file.id)) void this.store?.saveFile(this.roomId, file).catch(() => {});
+          this.files.set(file.id, file);
+        }
         return this.relay(from, wire.seq, { type: 'files', files: message.files });
       case 'file-request':
         for (const id of message.ids) {
@@ -402,10 +477,14 @@ export class DemoServer {
       if (!won) continue;
       this.elements.set(element.id, element);
       this.writers.set(element.id, from.peer.id);
+      this.dirty.set(element.id, element);
       accepted.push(element);
     }
     wire.verdicts = verdicts;
-    if (accepted.length > 0) this.relay(from, wire.seq, { type: 'update', elements: accepted });
+    if (accepted.length > 0) {
+      this.relay(from, wire.seq, { type: 'update', elements: accepted });
+      this.scheduleFlush(FLUSH_DELAY_MS);
+    }
     this.emit();
   }
 
