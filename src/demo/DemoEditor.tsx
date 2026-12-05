@@ -21,9 +21,9 @@ export const DEMO_ROOM = 'collaboration-demo';
 type Demo = { server: DemoServer; cast: Cast; store: DemoStore | null; storeError: string | null };
 
 // The collaboration demo (?demo): a room whose server and other people are
-// simulated in this page. The room is kept in Postgres running in this
-// browser (src/demo/db.ts), with the collab server's schema: nothing is sent
-// anywhere. Started from the menu, the room starts over from a copy of the
+// simulated in this page. In the Pages build the room is kept in Postgres
+// running in this browser (src/demo/db.ts), with the collab server's schema;
+// in the platform build, in memory. Either way nothing is sent anywhere. Started from the menu, the room starts over from a copy of the
 // drawing; reloaded, it carries on where it was.
 export default function DemoEditor({ seed, children }: { seed: SavedScene | null; children: ReactNode }) {
   const [api, setApi] = useState<ExcalidrawImperativeAPI | null>(null);
@@ -58,16 +58,22 @@ export default function DemoEditor({ seed, children }: { seed: SavedScene | null
       const server = new DemoServer({ latencyMs: INITIAL_LATENCY_MS });
       let store: DemoStore | null = null;
       let storeError: string | null = null;
-      try {
-        store = await (await import('./browserDb')).openBrowserStore();
-        if (cancelled) return;
-        // From the menu, with a drawing: start the room over from it.
-        if (seed) await store.resetRoom(DEMO_ROOM);
-        if (!(await store.roomExists(DEMO_ROOM))) await store.createRoom(DEMO_ROOM, YOU.id);
-        await server.open(store, DEMO_ROOM);
-      } catch (error) {
-        storeError = error instanceof Error ? error.message : String(error);
-        store = null;
+      // The database in the browser is for the public (Pages) build. The
+      // platform build keeps the room in memory: its CSP doesn't allow
+      // WebAssembly, and testing import.meta.env itself here lets the bundler
+      // leave PGlite out of that build altogether.
+      if (import.meta.env.VITE_COLLAB !== 'on') {
+        try {
+          store = await (await import('./browserDb')).openBrowserStore();
+          if (cancelled) return;
+          // From the menu, with a drawing: start the room over from it.
+          if (seed) await store.resetRoom(DEMO_ROOM);
+          if (!(await store.roomExists(DEMO_ROOM))) await store.createRoom(DEMO_ROOM, YOU.id);
+          await server.open(store, DEMO_ROOM);
+        } catch (error) {
+          storeError = error instanceof Error ? error.message : String(error);
+          store = null;
+        }
       }
       if (cancelled) return;
       const cast = new Cast(server, { mayaEdits: true, mayaContests: false });

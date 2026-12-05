@@ -43,8 +43,9 @@ export default function DatabaseTab({
     return (
       <div className="dbg-body">
         <p className="demo-empty dbg-pad dbg-top">
-          The database in this browser didn’t open{storeError ? ` (${storeError})` : ''}, so this room is in memory
-          only.
+          {storeError
+            ? `The database in this browser didn’t open (${storeError}), so this room is in memory only.`
+            : 'In this build the demo keeps its room in memory. The public build keeps it in Postgres running in the browser, with the collab server’s schema, and shows its tables here.'}
         </p>
       </div>
     );
