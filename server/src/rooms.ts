@@ -24,7 +24,7 @@ function send(socket: WebSocket, message: ServerMessage): void {
 
 // One open room: the authoritative scene while anyone is connected. Edits are
 // merged here, relayed to the other peers, and written to the store in batches.
-class Room {
+export class Room {
   readonly elements = new Map<string, SyncedElement>();
   readonly peers = new Map<WebSocket, Peer>();
   fileIds = new Set<string>();
@@ -93,6 +93,25 @@ class Room {
   }
 
   private update(socket: WebSocket, elements: unknown[]): void {
+    const { accepted, rejected } = this.merge(elements);
+    if (rejected > 0) send(socket, { type: 'error', message: `${rejected} element(s) were too large or over the room limit` });
+    if (accepted.length === 0) return;
+    this.relay(socket, { type: 'update', elements: accepted });
+    this.scheduleFlush(FLUSH_DELAY_MS);
+  }
+
+  // Edits made on the server (the MCP tools): merged like an editor's, sent
+  // to everyone in the room, and saved. Returns how many were refused.
+  apply(elements: SyncedElement[]): number {
+    const { accepted, rejected } = this.merge(elements);
+    if (accepted.length > 0) {
+      this.relay(null, { type: 'update', elements: accepted });
+      this.scheduleFlush(FLUSH_DELAY_MS);
+    }
+    return rejected;
+  }
+
+  private merge(elements: unknown[]): { accepted: SyncedElement[]; rejected: number } {
     const accepted: SyncedElement[] = [];
     let rejected = 0;
     for (const element of elements) {
@@ -110,10 +129,7 @@ class Room {
       this.dirty.set(element.id, element);
       accepted.push(element);
     }
-    if (rejected > 0) send(socket, { type: 'error', message: `${rejected} element(s) were too large or over the room limit` });
-    if (accepted.length === 0) return;
-    this.relay(socket, { type: 'update', elements: accepted });
-    this.scheduleFlush(FLUSH_DELAY_MS);
+    return { accepted, rejected };
   }
 
   private async addFiles(socket: WebSocket, files: unknown[]): Promise<void> {
@@ -131,7 +147,7 @@ class Room {
     }
   }
 
-  private relay(from: WebSocket, message: ServerMessage): void {
+  private relay(from: WebSocket | null, message: ServerMessage): void {
     const data = JSON.stringify(message);
     for (const socket of this.peers.keys()) {
       if (socket !== from && socket.readyState === socket.OPEN) socket.send(data);
@@ -144,6 +160,12 @@ class Room {
       this.timer = undefined;
       void this.flush();
     }, delay);
+  }
+
+  // A room opened only to be read has nothing to flush, so flush() would
+  // never close it.
+  closeIfIdle(): void {
+    if (this.peers.size === 0 && this.dirty.size === 0 && !this.timer) this.onIdle(this);
   }
 
   // Serialised, so batches reach the store in order.
@@ -197,6 +219,10 @@ export class Rooms {
     return id;
   }
 
+  createdBy(createdBy: string, limit = 50) {
+    return this.store.roomsCreatedBy(createdBy, limit);
+  }
+
   exists(id: string): Promise<boolean> {
     return this.open.has(id) ? Promise.resolve(true) : this.store.roomExists(id);
   }
@@ -224,6 +250,22 @@ export class Rooms {
       if (this.open.get(id) === opening) this.open.delete(id);
     });
     return opening;
+  }
+
+  // Runs fn on the room's scene (opened from the store if nobody is in it),
+  // for the MCP tools. fn runs synchronously once the room is loaded, so no
+  // editor's edit lands in between. A room nobody is in closes again once
+  // its edits are saved.
+  async use<T>(id: string, fn: (room: Room) => T): Promise<T> {
+    for (;;) {
+      const opening = this.open.get(id) ?? this.openRoom(id);
+      const room = await opening;
+      if (this.open.get(id) !== opening) continue;
+      const result = fn(room);
+      // With edits, the flush they scheduled closes it once they are saved.
+      if (room.peers.size === 0) room.closeIfIdle();
+      return result;
+    }
   }
 
   // The room closes (onIdle) once its last edits are saved.

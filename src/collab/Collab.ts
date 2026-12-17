@@ -23,6 +23,9 @@ export type Status = 'connecting' | 'online' | 'offline' | 'signed-out' | 'not-f
 
 type PointerPayload = Parameters<NonNullable<ExcalidrawProps['onPointerUpdate']>>[0];
 
+// CSS names of Excalidraw's fonts by fontFamily, for the ones notes use.
+const FONT_NAMES: Record<number, string> = { 1: 'Virgil', 2: 'Helvetica', 3: 'Cascadia', 5: 'Excalifont', 6: 'Nunito', 7: 'Lilita One', 8: 'Comic Shanns' };
+
 const SEND_INTERVAL_MS = 50;
 const POINTER_INTERVAL_MS = 40;
 const RETRY_MAX_MS = 15_000;
@@ -198,13 +201,59 @@ export class Collab {
     // local version and let it win. Sorted by fractional index, as it
     // re-indexes (and so re-versions) elements it finds out of order.
     const sorted = [...remote].sort((a, b) => indexOrder(a.index, b.index));
-    const restored = restoreElements(sorted as never, null) as unknown as RemoteExcalidrawElement[];
+    const restored = this.layOut(restoreElements(sorted as never, null) as unknown as RemoteExcalidrawElement[]);
     // Only elements that survived restore count: one this editor can't load
     // must not later look deleted to it.
     this.synced.received(restored);
     const elements = reconcileElements(local, restored, this.api.getAppState());
     this.api.updateScene({ elements, captureUpdate: CaptureUpdateAction.NEVER });
     this.requestMissingFiles();
+  }
+
+  // Notes Claude writes (server/src/board.ts) come with their text unwrapped
+  // and customData.layout set: wrapping needs the font's real metrics, which
+  // only the editor has. Laid out here, as each editor receives them; the
+  // version stays, so nothing is sent back.
+  private layOut(restored: RemoteExcalidrawElement[]): RemoteExcalidrawElement[] {
+    const pending = restored.filter(
+      (e) => e.type === 'text' && e.containerId && e.customData?.layout === true && !e.isDeleted,
+    );
+    if (pending.length === 0) return restored;
+    // Measured with a fallback font, the text would be clipped once the real
+    // one arrives: lay it out again then.
+    const fonts = new Set(pending.map((e) => (e.type === 'text' ? `${e.fontSize}px ${FONT_NAMES[e.fontFamily] ?? 'Excalifont'}` : '')));
+    const missing = [...fonts].filter((font) => font && !document.fonts.check(font));
+    if (missing.length > 0) {
+      void Promise.all(missing.map((font) => document.fonts.load(font))).then(() => this.layOutAgain(pending.map((e) => e.id)));
+    }
+    const byId = new Map<string, RemoteExcalidrawElement>(restored.map((e) => [e.id, e]));
+    const local = new Map(this.api.getSceneElementsIncludingDeleted().map((e) => [e.id, e]));
+    for (const text of pending) {
+      if (text.type !== 'text' || !text.containerId) continue;
+      const container = byId.get(text.containerId) ?? local.get(text.containerId);
+      if (!container) continue;
+      // From the unwrapped text, not lines wrapped with other metrics.
+      const unwrapped = { ...text, text: text.originalText };
+      const fixed = restoreElements([container, unwrapped], null, { repairBindings: true, refreshDimensions: true }).find(
+        (e) => e.id === text.id,
+      );
+      if (fixed?.type === 'text') {
+        byId.set(text.id, { ...text, text: fixed.text, width: fixed.width, height: fixed.height } as RemoteExcalidrawElement);
+      }
+    }
+    return restored.map((e) => byId.get(e.id)!);
+  }
+
+  private layOutAgain(ids: string[]): void {
+    if (this.stopped) return;
+    const scene = this.api.getSceneElementsIncludingDeleted() as unknown as RemoteExcalidrawElement[];
+    const wanted = new Set(ids);
+    const laidOut = new Map(this.layOut(scene.filter((e) => wanted.has(e.id))).map((e) => [e.id, e]));
+    if (laidOut.size === 0) return;
+    this.api.updateScene({
+      elements: scene.map((e) => laidOut.get(e.id) ?? e) as never,
+      captureUpdate: CaptureUpdateAction.NEVER,
+    });
   }
 
   private sendElements(): void {

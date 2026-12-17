@@ -6,6 +6,7 @@ import type {
   ExcalidrawProps,
 } from '@excalidraw/excalidraw/types';
 import { ROOM_ID } from '../shared/protocol';
+import { useBoard } from './board/useBoard';
 import { Collab, createRoom, roomUrl, type Status } from './collab/Collab';
 import { COLLAB, COLLAB_URL } from './config';
 import DemoEditor from './demo/DemoEditor';
@@ -109,6 +110,7 @@ function SoloEditor({
   // Created once so StrictMode's double render doesn't read the database twice.
   const initial = useMemo(soloData, []);
   const [api, setApi] = useState<ExcalidrawImperativeAPI | null>(null);
+  const board = useBoard(api);
   const pending = useRef<SavedScene | null>(null);
   const timer = useRef<number | undefined>(undefined);
 
@@ -121,6 +123,7 @@ function SoloEditor({
   };
 
   const onChange: NonNullable<ExcalidrawProps['onChange']> = (elements, appState, files) => {
+    board.onChange(elements, appState);
     pending.current = {
       elements,
       // Only what is worth restoring. The rest of appState is transient UI
@@ -172,11 +175,12 @@ function SoloEditor({
       excalidrawAPI={setApi}
       initialData={initial}
       onChange={onChange}
-      renderTopRightUI={() =>
-        canCollaborate ? (
-          <LiveCollaborationTrigger isCollaborating={false} onSelect={onCollaborate} />
-        ) : null
-      }
+      renderTopRightUI={() => (
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+          {board.toolbar}
+          {canCollaborate && <LiveCollaborationTrigger isCollaborating={false} onSelect={onCollaborate} />}
+        </div>
+      )}
     >
       <Menu demo={() => api && demo(snapshot(api))} />
     </Excalidraw>
@@ -195,6 +199,7 @@ const STATUS_TEXT: Record<Status, string | null> = {
 function RoomEditor({ roomId, seed }: { roomId: string; seed: SavedScene | null }) {
   const [api, setApi] = useState<ExcalidrawImperativeAPI | null>(null);
   const [status, setStatus] = useState<Status>('connecting');
+  const board = useBoard(api);
   const collab = useRef<Collab | null>(null);
   const initial = useMemo<ExcalidrawInitialDataState>(
     () =>
@@ -231,10 +236,14 @@ function RoomEditor({ roomId, seed }: { roomId: string; seed: SavedScene | null 
       excalidrawAPI={setApi}
       initialData={initial}
       isCollaborating
-      onChange={(_elements, _appState, files) => collab.current?.onChange(files)}
+      onChange={(elements, appState, files) => {
+        board.onChange(elements, appState);
+        collab.current?.onChange(files);
+      }}
       onPointerUpdate={(payload) => collab.current?.onPointerUpdate(payload)}
       renderTopRightUI={() => (
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+          {board.toolbar}
           {text && (
             <span role="status" data-status={status} style={{ fontSize: '0.8rem', opacity: 0.8 }}>
               {text}
