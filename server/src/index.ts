@@ -2,6 +2,8 @@ import { randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { LIMITS, ROOM_ID, type ClientMessage, type Peer } from '../../shared/protocol.ts';
+import { AccessCheck, mcpSettings } from './auth.ts';
+import { isMcpPath, mcpHandler } from './mcp.ts';
 import { migrate } from './migrate.ts';
 import { Rooms } from './rooms.ts';
 import { MemoryStore, PgStore, type Store } from './store.ts';
@@ -15,8 +17,16 @@ import { MemoryStore, PgStore, type Store } from './store.ts';
 //   GET  /collab/rooms/<id>/ws  -> WebSocket, messages in shared/protocol.ts
 //   GET  /collab/health         -> ok
 //
+// And Claude's connector (src/mcp.ts), which the platform routes past its
+// sign-in: Claude sends a bearer token instead, checked in src/auth.ts. The
+// identity headers above are never read there.
+//
+//   POST /mcp                                   -> MCP, Streamable HTTP
+//   GET  /.well-known/oauth-protected-resource[/mcp] -> RFC 9728 metadata
+//
 // Env: PORT (8080), DATABASE_URL (unset = in memory), ALLOWED_ORIGIN (the
-// only Origin accepted, e.g. https://canvas.app.ekkylab.uk).
+// only Origin accepted, e.g. https://canvas.app.ekkylab.uk). The connector
+// needs APP_URL, OIDC_ISSUER and MCP_ALLOWED_GROUPS; without them /mcp is 404.
 
 const PORT = Number(process.env.PORT ?? 8080);
 const ORIGIN = process.env.ALLOWED_ORIGIN ? new URL(process.env.ALLOWED_ORIGIN).origin : null;
@@ -77,11 +87,20 @@ async function main(): Promise<void> {
   console.log(`rooms are kept in ${await store.describe()}`);
   if (!ORIGIN) console.warn('ALLOWED_ORIGIN is unset: requests are accepted from any origin');
   const rooms = new Rooms(store);
+  const settings = mcpSettings();
+  let mcp: ReturnType<typeof mcpHandler> | null = null;
+  if ('missing' in settings) {
+    console.log(`Claude's connector is off: ${settings.missing.join(', ')} unset`);
+  } else {
+    mcp = mcpHandler(settings, new AccessCheck(settings), rooms);
+    console.log(`Claude's connector at ${settings.resource}`);
+  }
 
   const server = createServer(async (req, res) => {
     try {
       const path = (req.url ?? '').split('?')[0];
       if (req.method === 'GET' && path === '/collab/health') return reply(res, 200, 'ok');
+      if (isMcpPath(path)) return mcp ? await mcp(req, res, path) : reply(res, 404, { error: 'not found' });
       if (req.method === 'POST' && path === '/collab/rooms') {
         const user = identity(req);
         if (!user) return reply(res, 401, { error: 'not signed in' });

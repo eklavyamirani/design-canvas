@@ -24,6 +24,10 @@ export const SQL = {
 
   touchRoom: 'update rooms set updated_at = now() where id = $1',
 
+  // The MCP's list_boards: rooms a person started, latest edits first.
+  roomsCreatedBy: `select id, created_at, updated_at from rooms where created_by = $1
+       order by updated_at desc limit $2`,
+
   fileIds: 'select id from room_files where room_id = $1',
 
   loadFiles: 'select id, mime_type, data_url, created from room_files where room_id = $1 and id = any($2)',

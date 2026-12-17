@@ -93,6 +93,53 @@ straight away) shows what the demo's server sees, read from it directly:
 
 Pause freezes all three, to talk through a moment.
 
+## Sticky notes, columns and the Apple Pencil
+
+Notes and Kanban boards are plain Excalidraw elements (`shared/board.ts`), so
+they sync, undo and export like any drawing:
+
+- **Sticky** (top right) adds a note in the middle of the view, or at the end
+  of the selected column. Double-click it to type.
+- **Columns** adds *To do / Doing / Done* (or one more column). A column is a
+  frame: drag a note into it to move the card.
+- **The Pencil draws, a finger selects.** On an iPad the Pencil switches the
+  selection or hand tool to the pen before its stroke starts, and a finger
+  switches back (`src/board/useBoard.tsx`). Other tools, such as the eraser,
+  stay as chosen. A mouse and keyboard work as before.
+- **Handwriting on a note** joins the note's group (`src/board/ink.ts`), so it
+  moves, copies and deletes with the note.
+
+## Claude's connector
+
+The collab server is also an MCP server at `/mcp` (`server/src/mcp.ts`), so
+Claude can read and edit boards while you talk to it. Its edits go through the
+open room like an editor's, so every screen showing the board updates live.
+Tools: `list_boards` (the boards you started), `read_board`, `view_board`,
+`create_board`, `add_notes`, `update_note`, `move_note`, `delete_note`,
+`add_columns`, `rename_column`. Claude can open any board whose link you give it.
+
+- **Handwriting** isn't transcribed. `read_board` sends a picture of each
+  handwritten note (`server/src/render.ts` draws strokes as Excalidraw does),
+  and Claude reads it.
+- **Sign-in** is the platform's Pocket ID, as for the other apps' connectors
+  (app-platform records 0193 and 0214). Claude sends a bearer token, which
+  `server/src/auth.ts` checks for issuer, audience `APP_URL/mcp`, expiry and
+  membership of `MCP_ALLOWED_GROUPS`. The platform routes `/mcp` past its
+  sign-in and removes the identity headers there.
+- **Off by default:** without `APP_URL`, `OIDC_ISSUER` and
+  `MCP_ALLOWED_GROUPS`, `/mcp` answers 404.
+- **Adding it:** in Claude, add a custom connector with the URL
+  `https://canvas.app.ekkylab.uk/mcp`.
+- **Text layout:** Claude's notes arrive with their text unwrapped. Each editor
+  wraps it with the real font (`layOut` in `src/collab/Collab.ts`).
+
+Locally, `cd server && npm run dev:claude` runs the collab server with the
+connector and a stand-in Pocket ID, and prints a token for the user `dev`:
+
+```sh
+claude mcp add --transport http canvas-dev http://localhost:8787/mcp --header "Authorization: Bearer <token>"
+```
+
 ## Commands
 
 ```sh

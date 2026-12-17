@@ -3,6 +3,8 @@ import type { SyncedElement, SyncedFile } from '../../shared/protocol.ts';
 import { SQL } from '../../shared/sql.ts';
 import { wins } from './merge.ts';
 
+export type RoomInfo = { id: string; createdAt: string; updatedAt: string };
+
 // Where rooms live between sessions. Postgres in the platform (DATABASE_URL);
 // memory for local development and tests.
 export interface Store {
@@ -10,6 +12,8 @@ export interface Store {
   describe(): Promise<string>;
   createRoom(id: string, createdBy: string): Promise<void>;
   roomExists(id: string): Promise<boolean>;
+  // Rooms createdBy started, most recently edited first.
+  roomsCreatedBy(createdBy: string, limit: number): Promise<RoomInfo[]>;
   loadElements(roomId: string): Promise<SyncedElement[]>;
   // Keeps, per element, whichever of the stored and the given one wins.
   saveElements(roomId: string, elements: SyncedElement[]): Promise<void>;
@@ -19,19 +23,38 @@ export interface Store {
   close(): Promise<void>;
 }
 
+type MemoryRoom = {
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  elements: Map<string, SyncedElement>;
+  files: Map<string, SyncedFile>;
+};
+
 export class MemoryStore implements Store {
-  private rooms = new Map<string, { elements: Map<string, SyncedElement>; files: Map<string, SyncedFile> }>();
+  private rooms = new Map<string, MemoryRoom>();
 
   async describe(): Promise<string> {
     return 'memory';
   }
 
-  async createRoom(id: string): Promise<void> {
-    if (!this.rooms.has(id)) this.rooms.set(id, { elements: new Map(), files: new Map() });
+  async createRoom(id: string, createdBy: string): Promise<void> {
+    const now = new Date().toISOString();
+    if (!this.rooms.has(id)) {
+      this.rooms.set(id, { createdBy, createdAt: now, updatedAt: now, elements: new Map(), files: new Map() });
+    }
   }
 
   async roomExists(id: string): Promise<boolean> {
     return this.rooms.has(id);
+  }
+
+  async roomsCreatedBy(createdBy: string, limit: number): Promise<RoomInfo[]> {
+    return [...this.rooms.entries()]
+      .filter(([, room]) => room.createdBy === createdBy)
+      .sort(([, a], [, b]) => b.updatedAt.localeCompare(a.updatedAt))
+      .slice(0, limit)
+      .map(([id, room]) => ({ id, createdAt: room.createdAt, updatedAt: room.updatedAt }));
   }
 
   async loadElements(roomId: string): Promise<SyncedElement[]> {
@@ -44,6 +67,7 @@ export class MemoryStore implements Store {
     for (const element of elements) {
       if (wins(element, room.elements.get(element.id))) room.elements.set(element.id, element);
     }
+    room.updatedAt = new Date().toISOString();
   }
 
   async fileIds(roomId: string): Promise<string[]> {
@@ -85,6 +109,18 @@ export class PgStore implements Store {
   async roomExists(id: string): Promise<boolean> {
     const result = await this.pool.query(SQL.roomExists, [id]);
     return result.rowCount === 1;
+  }
+
+  async roomsCreatedBy(createdBy: string, limit: number): Promise<RoomInfo[]> {
+    const result = await this.pool.query<{ id: string; created_at: Date; updated_at: Date }>(SQL.roomsCreatedBy, [
+      createdBy,
+      limit,
+    ]);
+    return result.rows.map((row) => ({
+      id: row.id,
+      createdAt: row.created_at.toISOString(),
+      updatedAt: row.updated_at.toISOString(),
+    }));
   }
 
   async loadElements(roomId: string): Promise<SyncedElement[]> {
