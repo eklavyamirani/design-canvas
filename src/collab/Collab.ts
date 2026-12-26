@@ -210,13 +210,13 @@ export class Collab {
     this.requestMissingFiles();
   }
 
-  // Notes Claude writes (server/src/board.ts) come with their text unwrapped
-  // and customData.layout set: wrapping needs the font's real metrics, which
-  // only the editor has. Laid out here, as each editor receives them; the
-  // version stays, so nothing is sent back.
+  // Text Claude writes (server/src/board.ts, diagram.ts) comes unwrapped, or
+  // wrapped by estimate, with customData.layout set: wrapping needs the font's
+  // real metrics, which only the editor has. Laid out here, as each editor
+  // receives it; the version stays, so nothing is sent back.
   private layOut(restored: RemoteExcalidrawElement[]): RemoteExcalidrawElement[] {
     const pending = restored.filter(
-      (e) => e.type === 'text' && e.containerId && e.customData?.layout === true && !e.isDeleted,
+      (e) => e.type === 'text' && e.customData?.layout === true && !e.isDeleted,
     );
     if (pending.length === 0) return restored;
     // Measured with a fallback font, the text would be clipped once the real
@@ -229,16 +229,19 @@ export class Collab {
     const byId = new Map<string, RemoteExcalidrawElement>(restored.map((e) => [e.id, e]));
     const local = new Map(this.api.getSceneElementsIncludingDeleted().map((e) => [e.id, e]));
     for (const text of pending) {
-      if (text.type !== 'text' || !text.containerId) continue;
-      const container = byId.get(text.containerId) ?? local.get(text.containerId);
-      if (!container) continue;
+      if (text.type !== 'text') continue;
+      const container = text.containerId ? (byId.get(text.containerId) ?? local.get(text.containerId)) : null;
+      if (container === undefined) continue;
       // From the unwrapped text, not lines wrapped with other metrics.
       const unwrapped = { ...text, text: text.originalText };
-      const fixed = restoreElements([container, unwrapped], null, { repairBindings: true, refreshDimensions: true }).find(
+      const fixed = restoreElements(container ? [container, unwrapped] : [unwrapped], null, { repairBindings: true, refreshDimensions: true }).find(
         (e) => e.id === text.id,
       );
       if (fixed?.type === 'text') {
-        byId.set(text.id, { ...text, text: fixed.text, width: fixed.width, height: fixed.height } as RemoteExcalidrawElement);
+        // Labels of shapes and connectors stay centered where they are.
+        const x = text.textAlign === 'center' ? text.x + (text.width - fixed.width) / 2 : text.x;
+        const y = text.verticalAlign === 'middle' ? text.y + (text.height - fixed.height) / 2 : text.y;
+        byId.set(text.id, { ...text, text: fixed.text, x, y, width: fixed.width, height: fixed.height } as RemoteExcalidrawElement);
       }
     }
     return restored.map((e) => byId.get(e.id)!);

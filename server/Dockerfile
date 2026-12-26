@@ -13,6 +13,7 @@ WORKDIR /app
 COPY shared/ shared/
 COPY server/package.json server/
 COPY server/migrations/ server/migrations/
+COPY server/fonts/ server/fonts/
 COPY server/src/ server/src/
 COPY --from=deps /app/server/node_modules/ server/node_modules/
 USER 10001:10001

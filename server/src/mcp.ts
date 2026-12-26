@@ -13,6 +13,7 @@ import {
 import { ROOM_ID, type SyncedElement } from '../../shared/protocol.ts';
 import { AccessCheck, AuthError, MCP_PATH, METADATA_PATH, type Caller, type McpSettings } from './auth.ts';
 import * as Board from './board.ts';
+import * as Diagram from './diagram.ts';
 import { toPng } from './render.ts';
 import type { Room, Rooms } from './rooms.ts';
 
@@ -24,11 +25,17 @@ const MAX_BODY = 1024 * 1024;
 // Pictures of handwritten notes sent with read_board, at most.
 const MAX_NOTE_IMAGES = 8;
 
-const INSTRUCTIONS = `The owner's boards on Design Canvas: an Excalidraw whiteboard with sticky notes, Kanban columns (frames) and handwriting from an Apple Pencil. Each board is a shared room at a URL like ${'<app>/r/<id>'}; pass that URL or the id as "board".
-Start with list_boards, or the board URL the owner gives you, then read_board: it lists columns with their notes in order, notes outside columns, and other text. Notes written by hand come back as pictures as well: read the handwriting from them, and call view_board to see the whole canvas or one note close up.
-Changes appear live on every screen showing the board. Keep notes short, like a sticky note. Note ids come from read_board.`;
+const INSTRUCTIONS = `The owner's boards on Design Canvas: an Excalidraw whiteboard with diagrams (shapes joined by connectors), sticky notes, Kanban columns (frames) and handwriting from an Apple Pencil. Each board is a shared room at a URL like ${'<app>/r/<id>'}; pass that URL or the id as "board".
+Start with list_boards, or the board URL the owner gives you, then read_board: it lists shapes and the connectors between them, columns with their notes in order, notes outside columns, and other text. Notes written by hand come back as pictures as well: read the handwriting from them, and call view_board to see the whole canvas or one note close up.
+To draw a flowchart, architecture, state machine, mind map or any other diagram, use draw_diagram with all its nodes and edges in one call (after create_board for a new board). Leave out positions and it is laid out for you. Then check it with view_board, and fix it with update_diagram and delete_from_diagram. Use notes for lists and Kanban, not for diagrams.
+Changes appear live on every screen showing the board. Keep notes and labels short. Ids come from read_board.`;
 
 const colorEnum = z.enum(Object.keys(STICKY_COLORS) as [StickyColor, ...StickyColor[]]);
+const fillEnum = z.enum(['none', ...(Object.keys(STICKY_COLORS) as StickyColor[])]);
+const styleEnum = z.enum(['solid', 'dashed', 'dotted']);
+const arrowEnum = z.enum(['end', 'start', 'both', 'none']);
+const coordinate = z.number().min(-1_000_000).max(1_000_000);
+const side = z.number().min(20).max(5_000);
 
 function roomIdFrom(board: string): string {
   const trimmed = board.trim();
@@ -48,7 +55,7 @@ function scene(room: Room): SyncedElement[] {
 }
 
 export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: Caller; appUrl: string }): McpServer {
-  const server = new McpServer({ name: 'design-canvas', version: '1.0.0' }, { instructions: INSTRUCTIONS });
+  const server = new McpServer({ name: 'design-canvas', version: '1.1.0' }, { instructions: INSTRUCTIONS });
   const boardUrl = (id: string) => `${appUrl}/r/${id}`;
 
   const open = async <T>(board: string, fn: (room: Room) => T): Promise<T> => {
@@ -71,7 +78,8 @@ export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: C
 
   const edit = (board: string, change: (elements: SyncedElement[]) => BoardElement[]) =>
     open(board, (room) => {
-      const changed = change(scene(room));
+      const elements = scene(room);
+      const changed = Diagram.withConnectors(elements, change(elements));
       const refused = room.apply(changed as unknown as SyncedElement[]);
       if (refused > 0) throw new Board.BoardError('The board is full (element limit reached).');
       return changed;
@@ -110,7 +118,7 @@ export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: C
     'read_board',
     {
       description:
-        'Everything on a board: its columns with their notes top to bottom, notes outside columns, other text, and how much is drawn. Handwritten notes also come back as pictures, labelled with their note ids.',
+        'Everything on a board: the shapes of its diagrams (with positions) and the connectors between them (from and to are ids), its columns with their notes top to bottom, notes outside columns, other text, and how much else is drawn. Handwritten notes also come back as pictures, labelled with their note ids.',
       inputSchema: { board },
       annotations: READ,
     },
@@ -150,11 +158,11 @@ export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: C
     'view_board',
     {
       description:
-        'A picture of the board, one column, or one note, to read handwriting and sketches. Typed text is not drawn in it (read_board has it).',
+        'A picture of the board, one column or group, or one note: to see how a diagram looks, and to read handwriting and sketches. Typed text in scripts other than Latin and Cyrillic is missing from it (read_board has it).',
       inputSchema: {
         board,
         note: z.string().max(64).optional().describe('A note id from read_board: just that note, close up'),
-        column: z.string().max(200).optional().describe('A column name: just that column'),
+        column: z.string().max(200).optional().describe('A column or group name: just that'),
       },
       annotations: READ,
     },
@@ -181,7 +189,7 @@ export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: C
   server.registerTool(
     'create_board',
     {
-      description: 'Start a new board, optionally with a title and Kanban columns. Returns its URL for the owner to open.',
+      description: 'Start a new board, optionally with a title and Kanban columns. Returns its URL for the owner to open. For a diagram, leave out the columns and call draw_diagram next.',
       inputSchema: {
         title: z.string().max(120).optional(),
         columns: z.array(z.string().min(1).max(60)).max(12).optional().describe('e.g. ["To do", "Doing", "Done"]'),
@@ -195,6 +203,102 @@ export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: C
         if (columns?.length) room.apply(Board.addColumns(scene(room), columns) as unknown as SyncedElement[]);
       });
       return [json({ id, url: boardUrl(id) })];
+    }),
+  );
+
+  server.registerTool(
+    'draw_diagram',
+    {
+      description:
+        'Draw a diagram, or add to one: shapes (nodes) and the connectors between them (edges). Nodes without x and y are laid out in layers along the edges, below what is on the board; so give a new diagram in one call, without positions. Shapes grow to fit their text. Returns the id of each node, group and connector.',
+      inputSchema: {
+        board,
+        nodes: z
+          .array(
+            z.object({
+              key: z.string().min(1).max(64).describe('Your name for the node, for edges in this call'),
+              text: z.string().max(1000).optional(),
+              shape: z.enum(['rectangle', 'ellipse', 'diamond', 'text']).optional().describe('Default rectangle. Diamond for decisions; text for words without a shape'),
+              color: fillEnum.optional().describe('Fill. Default none'),
+              group: z.string().min(1).max(60).optional().describe('Nodes with the same group are drawn inside a new frame with this name'),
+              x: coordinate.optional().describe('Left edge, with y, to place it yourself (y grows downwards)'),
+              y: coordinate.optional().describe('Top edge'),
+              width: side.optional(),
+              height: side.optional(),
+            }),
+          )
+          .max(200)
+          .optional(),
+        edges: z
+          .array(
+            z.object({
+              from: z.string().min(1).max(64).describe('Key of a node in this call, or id of a shape, note or text on the board'),
+              to: z.string().min(1).max(64).describe('As from'),
+              text: z.string().max(200).optional().describe('Label'),
+              style: styleEnum.optional().describe('Default solid'),
+              arrow: arrowEnum.optional().describe('Which ends have an arrowhead. Default end'),
+            }),
+          )
+          .max(400)
+          .optional(),
+        direction: z.enum(['down', 'right']).optional().describe('Which way the layout flows. Default down'),
+      },
+      annotations: WRITE,
+    },
+    run(
+      async ({ board: b, nodes, edges, direction }: { board: string; nodes?: Diagram.NodeInput[]; edges?: Diagram.EdgeInput[]; direction?: 'down' | 'right' }) => {
+        let drawn: ReturnType<typeof Diagram.drawDiagram> | undefined;
+        await edit(b, (elements) => (drawn = Diagram.drawDiagram(elements, { nodes: nodes ?? [], edges: edges ?? [], direction })).changed);
+        const { nodes: ids, groups, connectors } = drawn!;
+        return [json({ nodes: ids, groups, connectors })];
+      },
+    ),
+  );
+
+  server.registerTool(
+    'update_diagram',
+    {
+      description:
+        'Change shapes, text and connectors: text, color, shape, position, size, line style, arrowheads. Connectors follow the shapes and notes they join. To join different shapes, delete the connector and draw another. Empty text removes a label.',
+      inputSchema: {
+        board,
+        changes: z
+          .array(
+            z.object({
+              id: z.string().min(1).max(64).describe('Id of a shape, text or connector, from read_board or draw_diagram'),
+              text: z.string().max(1000).optional(),
+              shape: z.enum(['rectangle', 'ellipse', 'diamond']).optional().describe('Shapes only'),
+              color: fillEnum.optional().describe('Fill; shapes only'),
+              x: coordinate.optional().describe('Left edge; shapes and text'),
+              y: coordinate.optional().describe('Top edge; shapes and text'),
+              width: side.optional().describe('Shapes only'),
+              height: side.optional().describe('Shapes only'),
+              style: styleEnum.optional().describe('Line style; shapes and connectors'),
+              arrow: arrowEnum.optional().describe('Which ends have an arrowhead; connectors only'),
+            }),
+          )
+          .min(1)
+          .max(200),
+      },
+      annotations: WRITE,
+    },
+    run(async ({ board: b, changes }: { board: string; changes: Diagram.ChangeInput[] }) => {
+      await edit(b, (elements) => Diagram.updateDiagram(elements, changes));
+      return [json({ updated: changes.map((c) => c.id) })];
+    }),
+  );
+
+  server.registerTool(
+    'delete_from_diagram',
+    {
+      description:
+        "Delete shapes, text, connectors or groups. A shape's label and connectors go with it; what is in a group stays.",
+      inputSchema: { board, ids: z.array(z.string().min(1).max(64)).min(1).max(200).describe('Ids from read_board or draw_diagram') },
+      annotations: { ...WRITE, destructiveHint: true },
+    },
+    run(async ({ board: b, ids }: { board: string; ids: string[] }) => {
+      await edit(b, (elements) => Diagram.deleteFromDiagram(elements, ids));
+      return [json({ deleted: ids })];
     }),
   );
 
@@ -276,7 +380,7 @@ export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: C
   server.registerTool(
     'delete_note',
     {
-      description: 'Delete a note with its text and handwriting. The owner can undo it on their screen.',
+      description: 'Delete a note with its text, handwriting and connectors. The owner can undo it on their screen.',
       inputSchema: { board, note: z.string().max(64).describe('Note id from read_board') },
       annotations: { ...WRITE, destructiveHint: true },
     },

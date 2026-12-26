@@ -241,6 +241,35 @@ describe("Claude's connector", () => {
     await claude.close();
   });
 
+  it('draws a diagram that an editor sees live, reads it back, and changes it', async () => {
+    const roomId = await createRoom();
+    const editor = new Editor(roomId);
+    await editor.next('init');
+    const claude = await connect();
+    const drawn = data(
+      await call(claude, 'draw_diagram', {
+        board: roomId,
+        nodes: [{ key: 'web', text: 'Web', shape: 'ellipse' }, { key: 'db', text: 'Postgres', color: 'blue', group: 'Private' }],
+        edges: [{ from: 'web', to: 'db', text: 'SQL' }],
+      }),
+    );
+    const update = (await editor.next('update')) as Extract<ServerMessage, { type: 'update' }>;
+    assert.deepEqual(update.elements.map((e) => e.type).sort(), ['arrow', 'ellipse', 'frame', 'rectangle', 'text', 'text', 'text']);
+
+    await call(claude, 'update_diagram', { board: roomId, changes: [{ id: drawn.nodes.db, text: 'Postgres 18' }] });
+    const board = data(await call(claude, 'read_board', { board: roomId }));
+    assert.deepEqual(board.shapes.map((s: { text: string }) => s.text).sort(), ['Postgres 18', 'Web']);
+    assert.partialDeepStrictEqual(board.connectors, [{ from: drawn.nodes.web, to: drawn.nodes.db, text: 'SQL' }]);
+    assert.equal((await call(claude, 'view_board', { board: roomId, column: 'Private' })).content[0].type, 'image');
+
+    const wrong = await call(claude, 'draw_diagram', { board: roomId, edges: [{ from: drawn.nodes.web, to: 'nope' }] });
+    assert.equal(wrong.isError, true);
+    await call(claude, 'delete_from_diagram', { board: roomId, ids: [drawn.nodes.web] });
+    assert.deepEqual(data(await call(claude, 'read_board', { board: roomId })).connectors, []);
+    editor.ws.close();
+    await claude.close();
+  });
+
   it('starts a board with a title and columns', async () => {
     const claude = await connect();
     const made = data(await call(claude, 'create_board', { title: 'Groceries', columns: ['Need', 'Got'] }));

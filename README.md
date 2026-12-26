@@ -115,9 +115,20 @@ The collab server is also an MCP server at `/mcp` (`server/src/mcp.ts`), so
 Claude can read and edit boards while you talk to it. Its edits go through the
 open room like an editor's, so every screen showing the board updates live.
 Tools: `list_boards` (the boards you started), `read_board`, `view_board`,
-`create_board`, `add_notes`, `update_note`, `move_note`, `delete_note`,
-`add_columns`, `rename_column`. Claude can open any board whose link you give it.
+`create_board`, `draw_diagram`, `update_diagram`, `delete_from_diagram`,
+`add_notes`, `update_note`, `move_note`, `delete_note`, `add_columns`,
+`rename_column`. Claude can open any board whose link you give it.
 
+- **Diagrams** (`server/src/diagram.ts`) are ordinary shapes, with arrows bound
+  to them. Claude gives `draw_diagram` nodes and edges; nodes without a position
+  are laid out by [dagre](https://github.com/dagrejs/dagre), below what is on
+  the board. `read_board` returns the same graph for any diagram whose arrows
+  are attached to its shapes, whoever drew it. Connectors follow what Claude
+  moves, and go with what it deletes. A group is a frame, so it is listed as a
+  column too.
+- **Pictures:** `view_board` draws text in Excalifont
+  (`server/fonts/`, made by `server/scripts/merge-font.py`), whatever font the
+  board uses. Scripts the font lacks, such as CJK, are gaps in the picture.
 - **Handwriting** isn't transcribed. `read_board` sends a picture of each
   handwritten note (`server/src/render.ts` draws strokes as Excalidraw does),
   and Claude reads it.
@@ -130,8 +141,9 @@ Tools: `list_boards` (the boards you started), `read_board`, `view_board`,
   `MCP_ALLOWED_GROUPS`, `/mcp` answers 404.
 - **Adding it:** in Claude, add a custom connector with the URL
   `https://canvas.app.ekkylab.uk/mcp`.
-- **Text layout:** Claude's notes arrive with their text unwrapped. Each editor
-  wraps it with the real font (`layOut` in `src/collab/Collab.ts`).
+- **Text layout:** Claude's text arrives unwrapped, or wrapped by estimate
+  (`server/src/text.ts`). Each editor wraps it with the real font (`layOut` in
+  `src/collab/Collab.ts`).
 
 Locally, `cd server && npm run dev:claude` runs the collab server with the
 connector and a stand-in Pocket ID, and prints a token for the user `dev`:
