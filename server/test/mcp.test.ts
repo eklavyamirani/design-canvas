@@ -302,6 +302,35 @@ describe("Claude's connector", () => {
     await claude.close();
   });
 
+  it('refuses options that do not exist, and names them', async () => {
+    const roomId = await createRoom();
+    const claude = await connect();
+    const { nodes } = data(await call(claude, 'draw_diagram', { board: roomId, nodes: [{ key: 'a', text: 'A' }] }));
+    const before = data(await call(claude, 'read_board', { board: roomId }));
+    const wrong: [string, Record<string, unknown>, string][] = [
+      ['draw_diagram', { nodes: [{ key: 'b', fontSize: 40 }] }, 'fontSize'],
+      ['draw_diagram', { nodes: [{ key: 'b' }], edges: [{ from: 'a', to: 'b', colour: 'blue' }] }, 'colour'],
+      ['update_diagram', { changes: [{ id: nodes.a, text: 'B', rotation: 90 }] }, 'rotation'],
+      ['add_notes', { notes: [{ text: 'x', size: 2 }] }, 'size'],
+    ];
+    for (const [tool, args, key] of wrong) {
+      const result = await call(claude, tool, { board: roomId, ...args });
+      assert.equal(result.isError, true, `${tool} ${key}`);
+      assert.ok(result.content[0].type === 'text' && result.content[0].text.includes(`"${key}"`), key);
+    }
+    assert.deepEqual(data(await call(claude, 'read_board', { board: roomId })), before);
+
+    // Arguments of the tools themselves, all of them.
+    const { tools } = await claude.listTools();
+    assert.equal(tools.length, 13);
+    for (const tool of tools) {
+      assert.equal(tool.inputSchema.additionalProperties, false, tool.name);
+    }
+    const result = await call(claude, 'list_boards', { limit: 5 });
+    assert.ok(result.isError && result.content[0].type === 'text' && result.content[0].text.includes('"limit"'));
+    await claude.close();
+  });
+
   it('starts a board with a title and columns', async () => {
     const claude = await connect();
     const made = data(await call(claude, 'create_board', { title: 'Groceries', columns: ['Need', 'Got'] }));

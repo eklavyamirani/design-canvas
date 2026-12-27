@@ -99,13 +99,15 @@ export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: C
 
   const READ = { readOnlyHint: true, idempotentHint: true, openWorldHint: false };
   const WRITE = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
+  // Every input is strict: an option that doesn't exist is an error that names
+  // it, not a success that did nothing.
   const board = z.string().min(1).max(300).describe('The board: its URL (…/r/<id>) or id');
 
   server.registerTool(
     'list_boards',
     {
       description: 'Boards the owner started, most recently edited first, with their columns and how many notes each has.',
-      inputSchema: {},
+      inputSchema: z.strictObject({}),
       annotations: READ,
     },
     run(async () => {
@@ -131,7 +133,7 @@ export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: C
     {
       description:
         'Everything on a board: the shapes of its diagrams (with positions) and the connectors between them (from and to are ids), its columns with their notes top to bottom, notes outside columns, other text, and how much else is drawn. Handwritten notes also come back as pictures, labelled with their note ids.',
-      inputSchema: { board },
+      inputSchema: z.strictObject({ board }),
       annotations: READ,
     },
     run(async ({ board: b }: { board: string }) => {
@@ -171,11 +173,11 @@ export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: C
     {
       description:
         'A picture of the board, one column or group, or one note: to see how a diagram looks, and to read handwriting and sketches. Typed text in scripts other than Latin and Cyrillic is missing from it (read_board has it).',
-      inputSchema: {
+      inputSchema: z.strictObject({
         board,
         note: z.string().max(64).optional().describe('A note id from read_board: just that note, close up'),
         column: z.string().max(200).optional().describe('A column or group name: just that'),
-      },
+      }),
       annotations: READ,
     },
     run(async ({ board: b, note, column }: { board: string; note?: string; column?: string }) => {
@@ -202,10 +204,10 @@ export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: C
     'create_board',
     {
       description: 'Start a new board, optionally with a title and Kanban columns. Returns its URL for the owner to open. For a diagram, leave out the columns and call draw_diagram next.',
-      inputSchema: {
+      inputSchema: z.strictObject({
         title: z.string().max(120).optional(),
         columns: z.array(z.string().min(1).max(60)).max(12).optional().describe('e.g. ["To do", "Doing", "Done"]'),
-      },
+      }),
       annotations: WRITE,
     },
     run(async ({ title, columns }: { title?: string; columns?: string[] }) => {
@@ -224,11 +226,11 @@ export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: C
     {
       description:
         'Draw a diagram, or add to one: shapes (nodes) and the connectors between them (edges). Nodes without x and y are laid out in layers along the edges, below what is on the board; so give a new diagram in one call, without positions. Shapes grow to fit their text. Returns the id of each node, group and connector.',
-      inputSchema: {
+      inputSchema: z.strictObject({
         board,
         nodes: z
           .array(
-            z.object({
+            z.strictObject({
               key: z.string().min(1).max(64).describe('Your name for the node, for edges in this call'),
               text: z.string().max(1000).optional(),
               shape: z.enum(['rectangle', 'ellipse', 'diamond', 'text']).optional().describe('Default rectangle. Diamond for decisions; text for words without a shape'),
@@ -244,7 +246,7 @@ export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: C
           .optional(),
         edges: z
           .array(
-            z.object({
+            z.strictObject({
               from: z.string().min(1).max(64).describe('Key of a node in this call, or id of a shape, note or text on the board'),
               to: z.string().min(1).max(64).describe('As from'),
               text: z.string().max(200).optional().describe('Label'),
@@ -255,7 +257,7 @@ export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: C
           .max(400)
           .optional(),
         direction: z.enum(['down', 'right']).optional().describe('Which way the layout flows. Default down'),
-      },
+      }),
       annotations: WRITE,
     },
     run(
@@ -273,11 +275,11 @@ export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: C
     {
       description:
         'Change shapes, text and connectors: text, color, shape, position, size, line style, arrowheads. Connectors follow the shapes and notes they join. To join different shapes, delete the connector and draw another. Empty text removes a label.',
-      inputSchema: {
+      inputSchema: z.strictObject({
         board,
         changes: z
           .array(
-            z.object({
+            z.strictObject({
               id: z.string().min(1).max(64).describe('Id of a shape, text or connector, from read_board or draw_diagram'),
               text: z.string().max(1000).optional(),
               shape: z.enum(['rectangle', 'ellipse', 'diamond']).optional().describe('Shapes only'),
@@ -292,7 +294,7 @@ export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: C
           )
           .min(1)
           .max(200),
-      },
+      }),
       annotations: WRITE,
     },
     run(async ({ board: b, changes }: { board: string; changes: Diagram.ChangeInput[] }) => {
@@ -306,7 +308,7 @@ export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: C
     {
       description:
         "Delete shapes, text, connectors or groups. A shape's label and connectors go with it; what is in a group stays.",
-      inputSchema: { board, ids: z.array(z.string().min(1).max(64)).min(1).max(200).describe('Ids from read_board or draw_diagram') },
+      inputSchema: z.strictObject({ board, ids: z.array(z.string().min(1).max(64)).min(1).max(200).describe('Ids from read_board or draw_diagram') }),
       annotations: { ...WRITE, destructiveHint: true },
     },
     run(async ({ board: b, ids }: { board: string; ids: string[] }) => {
@@ -319,11 +321,11 @@ export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: C
     'add_notes',
     {
       description: 'Add sticky notes, each to the end of a column or (without a column) onto the canvas. Returns their ids.',
-      inputSchema: {
+      inputSchema: z.strictObject({
         board,
         notes: z
           .array(
-            z.object({
+            z.strictObject({
               text: z.string().max(2000),
               column: z.string().max(200).optional().describe('Column name, as read_board gives it'),
               color: colorEnum.optional().describe('Default yellow'),
@@ -331,7 +333,7 @@ export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: C
           )
           .min(1)
           .max(50),
-      },
+      }),
       annotations: WRITE,
     },
     run(async ({ board: b, notes }: { board: string; notes: { text: string; column?: string; color?: StickyColor }[] }) => {
@@ -359,12 +361,12 @@ export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: C
     'update_note',
     {
       description: "Change a note's typed text or color. Handwriting on it stays. Empty text removes the typed text.",
-      inputSchema: {
+      inputSchema: z.strictObject({
         board,
         note: z.string().max(64).describe('Note id from read_board'),
         text: z.string().max(2000).optional(),
         color: colorEnum.optional(),
-      },
+      }),
       annotations: WRITE,
     },
     run(async ({ board: b, note, text, color }: { board: string; note: string; text?: string; color?: StickyColor }) => {
@@ -377,11 +379,11 @@ export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: C
     'move_note',
     {
       description: 'Move a note, with its handwriting, to the end of another column, or out of the columns onto the canvas.',
-      inputSchema: {
+      inputSchema: z.strictObject({
         board,
         note: z.string().max(64).describe('Note id from read_board'),
         column: z.string().max(200).nullable().describe('Column name, or null for the canvas outside columns'),
-      },
+      }),
       annotations: WRITE,
     },
     run(async ({ board: b, note, column }: { board: string; note: string; column: string | null }) => {
@@ -394,7 +396,7 @@ export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: C
     'delete_note',
     {
       description: 'Delete a note with its text, handwriting and connectors. The owner can undo it on their screen.',
-      inputSchema: { board, note: z.string().max(64).describe('Note id from read_board') },
+      inputSchema: z.strictObject({ board, note: z.string().max(64).describe('Note id from read_board') }),
       annotations: { ...WRITE, destructiveHint: true },
     },
     run(async ({ board: b, note }: { board: string; note: string }) => {
@@ -407,7 +409,7 @@ export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: C
     'add_columns',
     {
       description: 'Add Kanban columns to the right of the existing ones.',
-      inputSchema: { board, names: z.array(z.string().min(1).max(60)).min(1).max(12) },
+      inputSchema: z.strictObject({ board, names: z.array(z.string().min(1).max(60)).min(1).max(12) }),
       annotations: WRITE,
     },
     run(async ({ board: b, names }: { board: string; names: string[] }) => {
@@ -420,7 +422,7 @@ export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: C
     'rename_column',
     {
       description: 'Rename a column.',
-      inputSchema: { board, column: z.string().max(200), name: z.string().min(1).max(60) },
+      inputSchema: z.strictObject({ board, column: z.string().max(200), name: z.string().min(1).max(60) }),
       annotations: WRITE,
     },
     run(async ({ board: b, column, name }: { board: string; column: string; name: string }) => {
