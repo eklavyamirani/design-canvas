@@ -313,6 +313,8 @@ describe("Claude's connector", () => {
       ['draw_diagram', { nodes: [{ key: 'b' }], edges: [{ from: 'a', to: 'b', colour: 'blue' }] }, 'colour'],
       ['draw_diagram', { nodes: [{ key: 'b' }], edges: [{ from: 'a', to: 'b', color: '#12345' }] }, '#rrggbb'],
       ['update_diagram', { changes: [{ id: nodes.a, text: 'B', rotation: 90 }] }, 'rotation'],
+      ['add_elements', { elements: [{ type: 'text', x: 0, y: 0, text: 'x', link: 'https://example.com' }] }, 'link'],
+      ['add_elements', { elements: [{ type: 'embeddable', x: 0, y: 0, width: 9, height: 9 }] }, 'type'],
       ['add_notes', { notes: [{ text: 'x', size: 2 }] }, 'size'],
     ];
     for (const [tool, args, key] of wrong) {
@@ -324,7 +326,7 @@ describe("Claude's connector", () => {
 
     // Arguments of the tools themselves, all of them.
     const { tools } = await claude.listTools();
-    assert.equal(tools.length, 13);
+    assert.equal(tools.length, 14);
     for (const tool of tools) {
       assert.equal(tool.inputSchema.additionalProperties, false, tool.name);
     }

@@ -13,6 +13,8 @@
 //   and text) joined by connectors: arrows whose startBinding and endBinding
 //   name the shapes they join. A label is a text bound to its shape or arrow.
 //   A frame around shapes is a group; it is also a column.
+// - A drawing is elements that share an Excalidraw group, so that they drag as
+//   one, such as a picture made of many small shapes. A note's group isn't one.
 //
 // Read by the editor (src/board/) and the collab server's MCP tools
 // (server/src/board.ts). Types only: no Excalidraw import, which needs a DOM.
@@ -186,6 +188,33 @@ export type ShapeSummary = {
   height: number;
   // The frame (group) it is in.
   group?: string;
+  // The drawing it is part of.
+  drawing?: string;
+};
+
+export type LineSummary = {
+  id: string;
+  points: number;
+  color: string;
+  style: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  drawing?: string;
+};
+
+export type DrawingSummary = {
+  // The id of the Excalidraw group.
+  id: string;
+  // How many elements of each type it has.
+  elements: Record<string, number>;
+  // How many of its shapes and lines are only counted here.
+  notListed: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 };
 
 export type ConnectorSummary = {
@@ -208,12 +237,30 @@ export type BoardSummary = {
   shapes: ShapeSummary[];
   connectors: ConnectorSummary[];
   // Text on the canvas that is not on a note, shape or connector (titles).
-  texts: { id: string; text: string; x: number; y: number }[];
+  texts: { id: string; text: string; x: number; y: number; drawing?: string }[];
+  lines: LineSummary[];
+  drawings: DrawingSummary[];
   // Strokes not on a note: freehand writing or sketches on the canvas itself.
   looseStrokes: number;
-  // Lines, images and other drawing elements.
+  // Images and other drawing elements.
   otherElements: number;
 };
+
+// A drawing with more unlabelled, unconnected pieces than this lists none of
+// them: hundreds of breadboard holes would bury the rest of the board.
+const MOST_PIECES = 20;
+
+// The outermost group of each element that is in one, leaving out the groups
+// of notes.
+function drawingIds(elements: readonly BoardElement[]): Map<string, string> {
+  const ofNotes = new Set(elements.filter(isSticky).flatMap((e) => e.groupIds ?? []));
+  const ids = new Map<string, string>();
+  for (const e of elements) {
+    const group = e.groupIds?.at(-1);
+    if (group && !ofNotes.has(group)) ids.set(e.id, group);
+  }
+  return ids;
+}
 
 export function columnName(frame: BoardElement): string {
   return typeof frame.name === 'string' && frame.name.trim() ? frame.name : 'Untitled column';
@@ -266,8 +313,43 @@ export function summarize(all: readonly BoardElement[]): BoardSummary {
     for (const t of bound) claimed.add(t.id);
     return bound.map(textOf).join('\n');
   };
+
+  const drawingOf = drawingIds(elements);
+  const inDrawing = (e: BoardElement) => (drawingOf.has(e.id) ? { drawing: drawingOf.get(e.id)! } : {});
+  const box = (e: BoardElement) => ({ x: Math.round(e.x), y: Math.round(e.y), width: Math.round(e.width), height: Math.round(e.height) });
+  const members = new Map<string, BoardElement[]>();
+  for (const e of elements) {
+    const id = drawingOf.get(e.id);
+    if (id) members.get(id)?.push(e) ?? members.set(id, [e]);
+  }
+  const notListed = new Set<string>();
+  const drawings = [...members].map(([id, parts]): DrawingSummary => {
+    const pieces = parts.filter((e) => e.type === 'line' || (isShape(e) && !e.boundElements?.some((b) => byId.has(b.id))));
+    const hidden = pieces.length > MOST_PIECES ? pieces : [];
+    for (const e of hidden) notListed.add(e.id);
+    const counts: Record<string, number> = {};
+    for (const e of parts) counts[e.type] = (counts[e.type] ?? 0) + 1;
+    const { minX, minY, maxX, maxY } = bounds(parts)!;
+    return { id, elements: counts, notListed: hidden.length, ...box({ x: minX, y: minY, width: maxX - minX, height: maxY - minY } as BoardElement) };
+  });
+
+  const lines = elements
+    .filter((e) => e.type === 'line' && !notListed.has(e.id))
+    .sort(order)
+    .map((e): LineSummary => {
+      const { minX, minY, maxX, maxY } = bounds([e])!;
+      return {
+        id: e.id,
+        points: e.points?.length ?? 0,
+        color: lineColorName(e.strokeColor),
+        style: String(e.strokeStyle ?? 'solid'),
+        ...box({ x: minX, y: minY, width: maxX - minX, height: maxY - minY } as BoardElement),
+        ...inDrawing(e),
+      };
+    });
+
   const shapes = elements
-    .filter(isShape)
+    .filter((e) => isShape(e) && !notListed.has(e.id))
     .sort(order)
     .map((e): ShapeSummary => {
       const frame = e.frameId ? byId.get(e.frameId) : undefined;
@@ -276,11 +358,9 @@ export function summarize(all: readonly BoardElement[]): BoardSummary {
         type: e.type,
         text: label(e),
         color: e.backgroundColor === 'transparent' ? 'none' : colorName(e.backgroundColor),
-        x: Math.round(e.x),
-        y: Math.round(e.y),
-        width: Math.round(e.width),
-        height: Math.round(e.height),
+        ...box(e),
         ...(frame && isColumn(frame) ? { group: columnName(frame) } : {}),
+        ...inDrawing(e),
       };
     });
   const connectors = elements.filter(isConnector).map((e): ConnectorSummary => {
@@ -307,11 +387,11 @@ export function summarize(all: readonly BoardElement[]): BoardSummary {
   let looseStrokes = 0;
   let otherElements = 0;
   for (const e of elements) {
-    if (claimed.has(e.id) || isColumn(e) || isSticky(e) || isShape(e) || isConnector(e)) continue;
+    if (claimed.has(e.id) || isColumn(e) || isSticky(e) || isShape(e) || isConnector(e) || e.type === 'line') continue;
     if (e.type === 'text') {
-      if (textOf(e)) texts.push({ id: e.id, text: textOf(e), x: Math.round(e.x), y: Math.round(e.y) });
+      if (textOf(e)) texts.push({ id: e.id, text: textOf(e), x: Math.round(e.x), y: Math.round(e.y), ...inDrawing(e) });
     } else if (e.type === 'freedraw') looseStrokes++;
     else otherElements++;
   }
-  return { columns, notes, shapes, connectors, texts, looseStrokes, otherElements };
+  return { columns, notes, shapes, connectors, texts, lines, drawings, looseStrokes, otherElements };
 }

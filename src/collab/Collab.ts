@@ -238,8 +238,10 @@ export class Collab {
         (e) => e.id === text.id,
       );
       if (fixed?.type === 'text') {
-        // Labels of shapes and connectors stay centered where they are.
-        const x = text.textAlign === 'center' ? text.x + (text.width - fixed.width) / 2 : text.x;
+        // Labels of shapes and connectors stay centered where they are, and
+        // other text keeps the edge it is aligned to.
+        const wider = text.width - fixed.width;
+        const x = text.textAlign === 'center' ? text.x + wider / 2 : text.textAlign === 'right' ? text.x + wider : text.x;
         const y = text.verticalAlign === 'middle' ? text.y + (text.height - fixed.height) / 2 : text.y;
         byId.set(text.id, { ...text, text: fixed.text, x, y, width: fixed.width, height: fixed.height } as RemoteExcalidrawElement);
       }

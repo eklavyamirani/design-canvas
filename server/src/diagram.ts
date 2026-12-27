@@ -57,7 +57,7 @@ export type ChangeInput = {
   via?: Point[];
 };
 
-const FONT_SIZE = 20;
+export const FONT_SIZE = 20;
 const LABEL_FONT_SIZE = 16;
 const GROUP_PADDING = 30;
 // Text wider than this is wrapped, unless a node's width is given.
@@ -79,7 +79,7 @@ export function stroke(color: string): string {
 
 // The scene with the edits made so far. An element's version goes up once,
 // however often it is changed.
-class Draft {
+export class Draft {
   readonly elements: Map<string, BoardElement>;
   private changes = new Set<string>();
   private lastIndex: string | null = null;
@@ -118,7 +118,7 @@ class Draft {
 
 const labelOf = (draft: Draft, id: string) => draft.live.find((e) => e.type === 'text' && e.containerId === id);
 
-function textSize(lines: string[], fontSize: number) {
+export function textSize(lines: string[], fontSize: number) {
   return {
     width: Math.ceil(Math.max(...lines.map((l) => textWidth(l, fontSize)))),
     height: Math.ceil(lines.length * fontSize * STICKY.lineHeight),
@@ -144,7 +144,7 @@ function fit(type: ShapeType, text: string, width?: number, height?: number) {
   };
 }
 
-const TEXT_FIELDS = {
+export const TEXT_FIELDS = {
   fontFamily: STICKY.fontFamily,
   lineHeight: STICKY.lineHeight,
   autoResize: true,
@@ -152,7 +152,7 @@ const TEXT_FIELDS = {
 };
 
 // The label of a shape or arrow, centered on a point.
-function setLabel(draft: Draft, containerId: string, text: string, at: Point): void {
+export function setLabel(draft: Draft, containerId: string, text: string, at: Point): void {
   const container = draft.get(containerId)!;
   const existing = labelOf(draft, containerId);
   if (!text) {
@@ -517,7 +517,7 @@ function simplify(points: Point[]): Point[] {
 }
 
 // The frame a point is in, the innermost if they overlap.
-function frameAt(draft: Draft, p: Point): string | null {
+export function frameAt(draft: Draft, p: Point): string | null {
   const frames = draft.live.filter((e) => isColumn(e) && p.x >= e.x && p.x <= e.x + e.width && p.y >= e.y && p.y <= e.y + e.height);
   return frames.sort((a, b) => a.width * a.height - b.width * b.height)[0]?.id ?? null;
 }
@@ -700,7 +700,15 @@ export function updateDiagram(elements: readonly SyncedElement[], changes: Chang
       if (change.x !== undefined || change.y !== undefined) draft.set(e.id, { frameId: frameAt(draft, center(now)) });
       continue;
     }
-    if (!isShape(e)) throw new BoardError(`"${e.id}" is a ${e.type}: only shapes, text and connectors can be changed.`);
+    if (e.type === 'line') {
+      refuse('a line', 'text', 'x', 'y', 'width', 'height', 'shape', 'arrow', 'via');
+      draft.set(e.id, {
+        ...(change.color ? { strokeColor: stroke(change.color) } : {}),
+        ...(change.style ? { strokeStyle: change.style } : {}),
+      });
+      continue;
+    }
+    if (!isShape(e)) throw new BoardError(`"${e.id}" is a ${e.type}: only shapes, text, lines and connectors can be changed.`);
     refuse('a shape', 'arrow', 'via');
 
     const label = labelOf(draft, e.id);
@@ -738,11 +746,28 @@ export function updateDiagram(elements: readonly SyncedElement[], changes: Chang
   return draft.changed;
 }
 
-// Deletes shapes with their labels, text and connectors (withConnectors
-// deletes a shape's connectors), and frames without what is in them.
+// Deletes shapes with their labels, text, lines and connectors
+// (withConnectors deletes a shape's connectors), frames without what is in
+// them, and drawings, by the id of their group, with everything in them.
 export function deleteFromDiagram(elements: readonly SyncedElement[], ids: string[]): BoardElement[] {
   const draft = new Draft(elements);
   for (const id of new Set(ids)) {
+    const members = draft.live.filter((m) => m.groupIds?.includes(id));
+    if (members.length > 0) {
+      const note = members.find(isSticky);
+      if (note) throw new BoardError(`"${id}" is the group of a sticky note: use delete_note with "${note.id}".`);
+      for (const m of members) {
+        if (isConnector(m)) removeConnector(draft, m.id);
+        else {
+          const label = labelOf(draft, m.id);
+          if (label) draft.set(label.id, { isDeleted: true });
+          draft.set(m.id, { isDeleted: true });
+        }
+      }
+      continue;
+    }
+    // Deleted with its drawing or shape a moment ago.
+    if (!draft.get(id) && draft.elements.has(id) && ids.length > 1) continue;
     const e = find(draft, id);
     if (isConnector(e)) {
       removeConnector(draft, id);
@@ -753,8 +778,8 @@ export function deleteFromDiagram(elements: readonly SyncedElement[], ids: strin
         throw new BoardError(`"${columnName(e)}" has sticky notes in it: move or delete them first.`);
       }
       for (const child of draft.live.filter((c) => c.frameId === id)) draft.set(child.id, { frameId: null });
-    } else if (!isShape(e) && e.type !== 'text') {
-      throw new BoardError(`"${id}" is a ${e.type}: only shapes, text, connectors and groups can be deleted.`);
+    } else if (!isShape(e) && e.type !== 'text' && e.type !== 'line') {
+      throw new BoardError(`"${id}" is a ${e.type}: only shapes, text, lines, connectors, groups and drawings can be deleted.`);
     }
     const label = labelOf(draft, id);
     if (label) draft.set(label.id, { isDeleted: true });
