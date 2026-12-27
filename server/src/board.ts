@@ -23,15 +23,15 @@ import type { SyncedElement } from '../../shared/protocol.ts';
 
 export class BoardError extends Error {}
 
-const nonce = () => randomInt(1, 2 ** 31 - 1);
-const newId = () => randomBytes(15).toString('base64url');
+export const nonce = () => randomInt(1, 2 ** 31 - 1);
+export const newId = () => randomBytes(15).toString('base64url');
 
-function live(elements: readonly SyncedElement[]): BoardElement[] {
+export function live(elements: readonly SyncedElement[]): BoardElement[] {
   return (elements as unknown as BoardElement[]).filter((e) => !e.isDeleted);
 }
 
 // Fractional indices above every element, so new ones are drawn on top.
-function topIndices(elements: readonly SyncedElement[], n: number): string[] {
+export function topIndices(elements: readonly SyncedElement[], n: number): string[] {
   let max: string | null = null;
   for (const e of elements) {
     const index = (e as BoardElement).index;
@@ -40,7 +40,7 @@ function topIndices(elements: readonly SyncedElement[], n: number): string[] {
   return generateNKeysBetween(max, null, n);
 }
 
-function base(type: string, fields: Partial<BoardElement> & { x: number; y: number; width: number; height: number }) {
+export function base(type: string, fields: Partial<BoardElement> & { x: number; y: number; width: number; height: number }) {
   return {
     id: newId(),
     type,

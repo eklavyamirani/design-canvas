@@ -9,6 +9,10 @@
 // - A column is any frame. A note is in a column when its frameId is that
 //   frame, which Excalidraw sets when a note is dragged in or out. Notes in a
 //   column are ordered top to bottom.
+// - A diagram is shapes (rectangles, ellipses, diamonds that aren't stickies,
+//   and text) joined by connectors: arrows whose startBinding and endBinding
+//   name the shapes they join. A label is a text bound to its shape or arrow.
+//   A frame around shapes is a group; it is also a column.
 //
 // Read by the editor (src/board/) and the collab server's MCP tools
 // (server/src/board.ts). Types only: no Excalidraw import, which needs a DOM.
@@ -68,6 +72,25 @@ export function isSticky(element: BoardElement): boolean {
 
 export function isColumn(element: BoardElement): boolean {
   return (element.type === 'frame' || element.type === 'magicframe') && !element.isDeleted;
+}
+
+// The shapes a diagram is made of, besides stickies and text.
+export function isShape(element: BoardElement): boolean {
+  return (
+    (element.type === 'rectangle' || element.type === 'ellipse' || element.type === 'diamond') &&
+    !element.isDeleted &&
+    !isSticky(element)
+  );
+}
+
+export function isConnector(element: BoardElement): boolean {
+  return element.type === 'arrow' && !element.isDeleted;
+}
+
+// The id of the element an arrow starts or ends at, if it is attached to one.
+export function boundTo(arrow: BoardElement, end: 'start' | 'end'): string | null {
+  const binding = arrow[`${end}Binding`] as { elementId?: string } | null | undefined;
+  return binding?.elementId ?? null;
 }
 
 export function colorName(background: string | undefined): StickyColor | string {
@@ -133,15 +156,42 @@ export type NoteSummary = {
 
 export type ColumnSummary = { id: string; name: string; notes: NoteSummary[] };
 
+export type ShapeSummary = {
+  id: string;
+  type: string;
+  text: string;
+  color: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  // The frame (group) it is in.
+  group?: string;
+};
+
+export type ConnectorSummary = {
+  id: string;
+  // What it joins: ids of shapes, notes, texts, frames or images. An end that
+  // is attached to nothing is a point on the canvas instead.
+  from: string | { x: number; y: number };
+  to: string | { x: number; y: number };
+  text: string;
+  // Which ends have an arrowhead.
+  arrow: 'end' | 'start' | 'both' | 'none';
+  style: string;
+};
+
 export type BoardSummary = {
   columns: ColumnSummary[];
   // Sticky notes on the canvas outside any column.
   notes: NoteSummary[];
-  // Text on the canvas that is not on a note (titles, labels).
-  texts: { id: string; text: string }[];
+  shapes: ShapeSummary[];
+  connectors: ConnectorSummary[];
+  // Text on the canvas that is not on a note, shape or connector (titles).
+  texts: { id: string; text: string; x: number; y: number }[];
   // Strokes not on a note: freehand writing or sketches on the canvas itself.
   looseStrokes: number;
-  // Shapes, arrows, images and other drawing elements.
+  // Lines, images and other drawing elements.
   otherElements: number;
 };
 
@@ -190,15 +240,57 @@ export function summarize(all: readonly BoardElement[]): BoardSummary {
     .sort(order)
     .map(note);
 
-  const texts: { id: string; text: string }[] = [];
+  // The text bound to a shape or arrow.
+  const label = (container: BoardElement): string => {
+    const bound = elements.filter((e) => e.type === 'text' && e.containerId === container.id);
+    for (const t of bound) claimed.add(t.id);
+    return bound.map(textOf).join('\n');
+  };
+  const shapes = elements
+    .filter(isShape)
+    .sort(order)
+    .map((e): ShapeSummary => {
+      const frame = e.frameId ? byId.get(e.frameId) : undefined;
+      return {
+        id: e.id,
+        type: e.type,
+        text: label(e),
+        color: e.backgroundColor === 'transparent' ? 'none' : colorName(e.backgroundColor),
+        x: Math.round(e.x),
+        y: Math.round(e.y),
+        width: Math.round(e.width),
+        height: Math.round(e.height),
+        ...(frame && isColumn(frame) ? { group: columnName(frame) } : {}),
+      };
+    });
+  const connectors = elements.filter(isConnector).map((e): ConnectorSummary => {
+    const end = (which: 'start' | 'end') => {
+      const id = boundTo(e, which);
+      if (id && byId.has(id)) return id;
+      const [px, py] = (which === 'start' ? e.points?.[0] : e.points?.at(-1)) ?? [0, 0];
+      return { x: Math.round(e.x + px), y: Math.round(e.y + py) };
+    };
+    // Excalidraw's default when the field is missing is an arrowhead at the end.
+    const [atStart, atEnd] = [Boolean(e.startArrowhead), e.endArrowhead !== null];
+    return {
+      id: e.id,
+      from: end('start'),
+      to: end('end'),
+      text: label(e),
+      arrow: atStart ? (atEnd ? 'both' : 'start') : atEnd ? 'end' : 'none',
+      style: String(e.strokeStyle ?? 'solid'),
+    };
+  });
+
+  const texts: BoardSummary['texts'] = [];
   let looseStrokes = 0;
   let otherElements = 0;
   for (const e of elements) {
-    if (claimed.has(e.id) || isColumn(e) || isSticky(e)) continue;
+    if (claimed.has(e.id) || isColumn(e) || isSticky(e) || isShape(e) || isConnector(e)) continue;
     if (e.type === 'text') {
-      if (textOf(e)) texts.push({ id: e.id, text: textOf(e) });
+      if (textOf(e)) texts.push({ id: e.id, text: textOf(e), x: Math.round(e.x), y: Math.round(e.y) });
     } else if (e.type === 'freedraw') looseStrokes++;
     else otherElements++;
   }
-  return { columns, notes, texts, looseStrokes, otherElements };
+  return { columns, notes, shapes, connectors, texts, looseStrokes, otherElements };
 }
