@@ -4,10 +4,12 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { z } from 'zod';
 import {
   bounds,
+  LINE_COLORS,
   STICKY_COLORS,
   stickyParts,
   summarize,
   type BoardElement,
+  type LineColor,
   type StickyColor,
 } from '../../shared/board.ts';
 import { LIMITS, ROOM_ID, type SyncedElement } from '../../shared/protocol.ts';
@@ -27,14 +29,18 @@ const MAX_NOTE_IMAGES = 8;
 
 const INSTRUCTIONS = `The owner's boards on Design Canvas: an Excalidraw whiteboard with diagrams (shapes joined by connectors), sticky notes, Kanban columns (frames) and handwriting from an Apple Pencil. Each board is a shared room at a URL like ${'<app>/r/<id>'}; pass that URL or the id as "board".
 Start with list_boards, or the board URL the owner gives you, then read_board: it lists shapes and the connectors between them, columns with their notes in order, notes outside columns, and other text. Notes written by hand come back as pictures as well: read the handwriting from them, and call view_board to see the whole canvas or one note close up.
-To draw a flowchart, architecture, state machine, mind map or any other diagram, use draw_diagram with all its nodes and edges in one call (after create_board for a new board). Leave out positions and it is laid out for you. Then check it with view_board, and fix it with update_diagram and delete_from_diagram. Use notes for lists and Kanban, not for diagrams.
+To draw a flowchart, architecture, state machine, mind map or any other diagram, use draw_diagram with all its nodes and edges in one call (after create_board for a new board). Leave out positions and it is laid out for you; or give every node a position, for a wiring diagram say, and run edges around things with via. Then read the warnings, check it with view_board, and fix it with update_diagram and delete_from_diagram. Use notes for lists and Kanban, not for diagrams.
 Changes appear live on every screen showing the board. Keep notes and labels short. Ids come from read_board.`;
 
 const colorEnum = z.enum(Object.keys(STICKY_COLORS) as [StickyColor, ...StickyColor[]]);
-const fillEnum = z.enum(['none', ...(Object.keys(STICKY_COLORS) as StickyColor[])]);
+const hex = z.templateLiteral(['#', z.string().regex(/[0-9a-fA-F]{6}/)]);
+const strokeNames = Object.keys(LINE_COLORS) as LineColor[];
+const fillEnum = z.union([z.enum(['none', ...(Object.keys(STICKY_COLORS) as StickyColor[])]), hex], { error: 'Use none, a color name or #rrggbb' });
+const strokeEnum = z.union([z.enum(strokeNames), hex], { error: `Use ${strokeNames.join(', ')} or #rrggbb` });
 const styleEnum = z.enum(['solid', 'dashed', 'dotted']);
 const arrowEnum = z.enum(['end', 'start', 'both', 'none']);
 const coordinate = z.number().min(-1_000_000).max(1_000_000);
+const point = z.strictObject({ x: coordinate, y: coordinate });
 const side = z.number().min(20).max(5_000);
 
 function roomIdFrom(board: string): string {
@@ -94,7 +100,7 @@ export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: C
       const elements = scene(room);
       const changed = Diagram.withConnectors(elements, change(elements));
       applyAll(room, changed);
-      return changed;
+      return { changed, elements: scene(room) };
     });
 
   const READ = { readOnlyHint: true, idempotentHint: true, openWorldHint: false };
@@ -225,7 +231,7 @@ export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: C
     'draw_diagram',
     {
       description:
-        'Draw a diagram, or add to one: shapes (nodes) and the connectors between them (edges). Nodes without x and y are laid out in layers along the edges, below what is on the board; so give a new diagram in one call, without positions. Shapes grow to fit their text. Returns the id of each node, group and connector.',
+        'Draw a diagram, or add to one: shapes (nodes) and the connectors between them (edges). Nodes without x and y are laid out in layers along the edges, below what is on the board; so give a new diagram in one call, without positions. Shapes grow to fit their text. Returns the id of each node, group and connector, and warnings that name connectors running through a shape they do not join: fix those with via or by moving shapes (update_diagram).',
       inputSchema: z.strictObject({
         board,
         nodes: z
@@ -250,8 +256,10 @@ export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: C
               from: z.string().min(1).max(64).describe('Key of a node in this call, or id of a shape, note or text on the board'),
               to: z.string().min(1).max(64).describe('As from'),
               text: z.string().max(200).optional().describe('Label'),
+              color: strokeEnum.optional().describe('Default black'),
               style: styleEnum.optional().describe('Default solid'),
               arrow: arrowEnum.optional().describe('Which ends have an arrowhead. Default end'),
+              via: z.array(point).max(50).optional().describe('Waypoints on the board, in order, to run it around things. Both nodes need a position. A waypoint level with a node meets it straight on'),
             }),
           )
           .max(400)
@@ -263,9 +271,12 @@ export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: C
     run(
       async ({ board: b, nodes, edges, direction }: { board: string; nodes?: Diagram.NodeInput[]; edges?: Diagram.EdgeInput[]; direction?: 'down' | 'right' }) => {
         let drawn: ReturnType<typeof Diagram.drawDiagram> | undefined;
-        await edit(b, (elements) => (drawn = Diagram.drawDiagram(elements, { nodes: nodes ?? [], edges: edges ?? [], direction })).changed);
+        const { changed, elements } = await edit(
+          b,
+          (before) => (drawn = Diagram.drawDiagram(before, { nodes: nodes ?? [], edges: edges ?? [], direction })).changed,
+        );
         const { nodes: ids, groups, connectors } = drawn!;
-        return [json({ nodes: ids, groups, connectors })];
+        return [json({ nodes: ids, groups, connectors, warnings: Diagram.crossings(elements, changed) })];
       },
     ),
   );
@@ -274,7 +285,7 @@ export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: C
     'update_diagram',
     {
       description:
-        'Change shapes, text and connectors: text, color, shape, position, size, line style, arrowheads. Connectors follow the shapes and notes they join. To join different shapes, delete the connector and draw another. Empty text removes a label.',
+        'Change shapes, text and connectors: text, color, shape, position, size, line style, arrowheads, waypoints. Connectors follow the shapes and notes they join, and keep their waypoints. To join different shapes, delete the connector and draw another. Empty text removes a label. Returns warnings as draw_diagram does.',
       inputSchema: z.strictObject({
         board,
         changes: z
@@ -283,13 +294,14 @@ export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: C
               id: z.string().min(1).max(64).describe('Id of a shape, text or connector, from read_board or draw_diagram'),
               text: z.string().max(1000).optional(),
               shape: z.enum(['rectangle', 'ellipse', 'diamond']).optional().describe('Shapes only'),
-              color: fillEnum.optional().describe('Fill; shapes only'),
+              color: z.union([fillEnum, strokeEnum], { error: 'Use a color name or #rrggbb' }).optional().describe('Fill of a shape, or line color of a connector (which can also be red or black, but not none)'),
               x: coordinate.optional().describe('Left edge; shapes and text'),
               y: coordinate.optional().describe('Top edge; shapes and text'),
               width: side.optional().describe('Shapes only'),
               height: side.optional().describe('Shapes only'),
               style: styleEnum.optional().describe('Line style; shapes and connectors'),
               arrow: arrowEnum.optional().describe('Which ends have an arrowhead; connectors only'),
+              via: z.array(point).max(50).optional().describe('Waypoints, replacing the ones it has; empty for a straight line. Connectors only'),
             }),
           )
           .min(1)
@@ -298,8 +310,8 @@ export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: C
       annotations: WRITE,
     },
     run(async ({ board: b, changes }: { board: string; changes: Diagram.ChangeInput[] }) => {
-      await edit(b, (elements) => Diagram.updateDiagram(elements, changes));
-      return [json({ updated: changes.map((c) => c.id) })];
+      const { changed, elements } = await edit(b, (before) => Diagram.updateDiagram(before, changes));
+      return [json({ updated: changes.map((c) => c.id), warnings: Diagram.crossings(elements, changed) })];
     }),
   );
 
@@ -370,7 +382,7 @@ export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: C
       annotations: WRITE,
     },
     run(async ({ board: b, note, text, color }: { board: string; note: string; text?: string; color?: StickyColor }) => {
-      const changed = await edit(b, (elements) => Board.updateNote(elements, note, { text, color }));
+      const { changed } = await edit(b, (elements) => Board.updateNote(elements, note, { text, color }));
       return [json({ updated: note, changedElements: changed.length })];
     }),
   );
@@ -413,7 +425,7 @@ export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: C
       annotations: WRITE,
     },
     run(async ({ board: b, names }: { board: string; names: string[] }) => {
-      const added = await edit(b, (elements) => Board.addColumns(elements, names));
+      const { changed: added } = await edit(b, (elements) => Board.addColumns(elements, names));
       return [json({ added: added.map((f) => ({ id: f.id, name: f.name })) })];
     }),
   );

@@ -8,13 +8,16 @@ import {
   isConnector,
   isShape,
   isSticky,
+  LINE_COLORS,
   STICKY,
   STICKY_COLORS,
   type BoardElement,
+  type LineColor,
   type StickyColor,
 } from '../../shared/board.ts';
 import type { SyncedElement } from '../../shared/protocol.ts';
 import { base, BoardError, edited, live, newId, topIndices } from './board.ts';
+import { attachPoint, center, crosses, edgePoint, focusOf, GAP, outline, type Point } from './geometry.ts';
 import { maxTextWidth, textWidth, wrap } from './text.ts';
 
 // Diagrams (shared/board.ts has the model): drawing them from nodes and
@@ -23,7 +26,8 @@ import { maxTextWidth, textWidth, wrap } from './text.ts';
 // here must bring the arrows along itself (withConnectors).
 
 export type ShapeType = 'rectangle' | 'ellipse' | 'diamond' | 'text';
-export type Fill = StickyColor | 'none';
+export type Fill = StickyColor | 'none' | `#${string}`;
+export type Stroke = LineColor | `#${string}`;
 export type LineStyle = 'solid' | 'dashed' | 'dotted';
 export type ArrowEnds = 'end' | 'start' | 'both' | 'none';
 
@@ -38,33 +42,40 @@ export type NodeInput = {
   width?: number;
   height?: number;
 };
-export type EdgeInput = { from: string; to: string; text?: string; style?: LineStyle; arrow?: ArrowEnds };
+export type EdgeInput = { from: string; to: string; text?: string; color?: Stroke; style?: LineStyle; arrow?: ArrowEnds; via?: Point[] };
 export type ChangeInput = {
   id: string;
   text?: string;
   shape?: Exclude<ShapeType, 'text'>;
-  color?: Fill;
+  color?: Fill | Stroke;
   x?: number;
   y?: number;
   width?: number;
   height?: number;
   style?: LineStyle;
   arrow?: ArrowEnds;
+  via?: Point[];
 };
-
-type Point = { x: number; y: number };
 
 const FONT_SIZE = 20;
 const LABEL_FONT_SIZE = 16;
-// Between an arrow's tip and the shape, as Excalidraw leaves it.
-const GAP = 5;
 const GROUP_PADDING = 30;
 // Text wider than this is wrapped, unless a node's width is given.
 const WRAP_AT = { rectangle: 220, ellipse: 180, diamond: 150, text: 480 };
 const MIN_SIZE = { rectangle: [120, 60], ellipse: [120, 70], diamond: [120, 80], text: [0, 0] };
 
-const fill = (color: Fill) => (color === 'none' ? 'transparent' : STICKY_COLORS[color]);
-const center = (e: BoardElement): Point => ({ x: e.x + e.width / 2, y: e.y + e.height / 2 });
+// Colors by name: pastel for fills, darker for lines. Hex as it is.
+export function fill(color: string): string {
+  if (color === 'none') return 'transparent';
+  const value = color.startsWith('#') ? color : STICKY_COLORS[color as StickyColor];
+  if (!value) throw new BoardError(`"${color}" is not a fill color: use none, ${Object.keys(STICKY_COLORS).join(', ')} or #rrggbb.`);
+  return value;
+}
+export function stroke(color: string): string {
+  const value = color.startsWith('#') ? color : LINE_COLORS[color as LineColor];
+  if (!value) throw new BoardError(`"${color}" is not a line color: use ${Object.keys(LINE_COLORS).join(', ')} or #rrggbb.`);
+  return value;
+}
 
 // The scene with the edits made so far. An element's version goes up once,
 // however often it is changed.
@@ -183,23 +194,6 @@ function setLabel(draft: Draft, containerId: string, text: string, at: Point): v
 
 // --- Connectors -----------------------------------------------------------
 
-// Where the line from a shape's center towards a point leaves the shape.
-function edgePoint(shape: BoardElement, towards: Point): Point {
-  const c = center(shape);
-  const angle = -Number(shape.angle ?? 0);
-  const [rx, ry] = [towards.x - c.x, towards.y - c.y];
-  const dx = rx * Math.cos(angle) - ry * Math.sin(angle);
-  const dy = rx * Math.sin(angle) + ry * Math.cos(angle);
-  const length = Math.hypot(dx, dy);
-  if (length === 0) return c;
-  const [a, b] = [shape.width / 2, shape.height / 2];
-  let t: number;
-  if (shape.type === 'ellipse') t = 1 / Math.hypot(dx / (a + GAP), dy / (b + GAP));
-  else if (shape.type === 'diamond') t = 1 / (Math.abs(dx) / a + Math.abs(dy) / b) + GAP / length;
-  else t = Math.min((a + GAP) / Math.abs(dx), (b + GAP) / Math.abs(dy));
-  return { x: c.x + rx * t, y: c.y + ry * t };
-}
-
 // The points an arrow passes between its shapes when nothing says otherwise:
 // none, but a loop for a shape joined to itself, and a bow, to one side and
 // then the other, for each further arrow between the same two shapes.
@@ -236,11 +230,34 @@ function labelPoint(points: Point[], curved: boolean): Point {
   return { x: mid('x'), y: mid('y') };
 }
 
+const pointsOf = (arrow: BoardElement): Point[] => (arrow.points ?? []).map(([x, y]) => ({ x: arrow.x + x, y: arrow.y + y }));
+
+// An arrow's bindings, aimed where its points run (focusOf).
+export function aimed(arrow: BoardElement, points: Point[], shapeOf: (id: string) => BoardElement | undefined): Partial<BoardElement> {
+  // An elbow arrow is held by a fixed point on the shape instead.
+  if (arrow.elbowed || points.length < 2) return {};
+  const aim = (end: 'start' | 'end', next: Point, tip: Point) => {
+    const id = boundTo(arrow, end);
+    const shape = id ? shapeOf(id) : undefined;
+    // With no gap at all, Excalidraw draws the tip inside the shape.
+    const gap = Number((arrow[`${end}Binding`] as { gap?: unknown } | null)?.gap);
+    return shape ? { elementId: shape.id, focus: focusOf(shape, next, tip), gap: gap >= 1 ? gap : 1 } : null;
+  };
+  return { startBinding: aim('start', points[1], points[0]), endBinding: aim('end', points.at(-2)!, points.at(-1)!) };
+}
+
 function setPoints(draft: Draft, id: string, points: Point[]): void {
   const [origin] = points;
   const relative = points.map((p) => [p.x - origin.x, p.y - origin.y]);
   const span = (i: number) => Math.max(...relative.map((p) => p[i])) - Math.min(...relative.map((p) => p[i]));
-  const arrow = draft.set(id, { x: origin.x, y: origin.y, points: relative, width: span(0), height: span(1) });
+  const arrow = draft.set(id, {
+    x: origin.x,
+    y: origin.y,
+    points: relative,
+    width: span(0),
+    height: span(1),
+    ...aimed(draft.get(id)!, points, (shape) => draft.get(shape)),
+  });
   const label = labelOf(draft, id);
   if (!label) return;
   const at = labelPoint(points, Boolean(arrow.roundness));
@@ -260,7 +277,17 @@ function route(draft: Draft, id: string, from: BoardElement, to: BoardElement, b
   setPoints(draft, id, [start, ...between, end]);
 }
 
-const isBindable = (e: BoardElement) =>
+// Runs an arrow through waypoints that were given. An end that is attached to
+// nothing stays where it is.
+function routeVia(draft: Draft, id: string, via: Point[]): void {
+  const arrow = draft.get(id)!;
+  const points = pointsOf(arrow);
+  const from = draft.get(boundTo(arrow, 'start'));
+  const to = draft.get(boundTo(arrow, 'end'));
+  setPoints(draft, id, [from ? attachPoint(from, via[0]) : points[0], ...via, to ? attachPoint(to, via.at(-1)!) : points.at(-1)!]);
+}
+
+export const isBindable = (e: BoardElement) =>
   isShape(e) || isSticky(e) || isColumn(e) || e.type === 'image' || (e.type === 'text' && !e.containerId);
 
 function connect(draft: Draft, edge: EdgeInput, from: BoardElement, to: BoardElement, bends?: Point[]): string {
@@ -274,7 +301,9 @@ function connect(draft: Draft, edge: EdgeInput, from: BoardElement, to: BoardEle
       height: 0,
       strokeWidth: 2,
       strokeStyle: edge.style ?? 'solid',
-      roundness: { type: 2 },
+      strokeColor: stroke(edge.color ?? 'black'),
+      // Through waypoints with sharp corners: a curve swings wide of them.
+      roundness: edge.via?.length ? null : { type: 2 },
       points: [],
       lastCommittedPoint: null,
       startBinding: binding(from),
@@ -283,17 +312,17 @@ function connect(draft: Draft, edge: EdgeInput, from: BoardElement, to: BoardEle
       endArrowhead: arrowAt === 'end' || arrowAt === 'both' ? 'arrow' : null,
       elbowed: false,
       index: draft.nextIndex(),
-      customData: { by: 'claude' },
+      customData: { by: 'claude', ...(edge.via?.length ? { via: true } : {}) },
     }),
   );
   for (const end of new Set([from.id, to.id])) {
     draft.set(end, { boundElements: [...(draft.get(end)!.boundElements ?? []), { type: 'arrow', id }] });
   }
-  route(draft, id, from, to, bends);
+  if (edge.via?.length) routeVia(draft, id, edge.via);
+  else route(draft, id, from, to, bends);
   if (edge.text) {
     const arrow = draft.get(id)!;
-    const points = arrow.points!.map(([x, y]) => ({ x: arrow.x + x, y: arrow.y + y }));
-    setLabel(draft, id, edge.text, labelPoint(points, true));
+    setLabel(draft, id, edge.text, labelPoint(pointsOf(arrow), Boolean(arrow.roundness)));
   }
   return id;
 }
@@ -302,10 +331,12 @@ function connect(draft: Draft, edge: EdgeInput, from: BoardElement, to: BoardEle
 function reroute(draft: Draft, arrow: BoardElement, original: Map<string, BoardElement>): void {
   const from = draft.get(boundTo(arrow, 'start'));
   const to = draft.get(boundTo(arrow, 'end'));
-  if (from && to && arrow.customData?.by === 'claude' && !arrow.elbowed) return route(draft, arrow.id, from, to);
+  const via = arrow.customData?.via === true && !arrow.elbowed;
+  if (from && to && arrow.customData?.by === 'claude' && !arrow.elbowed && !via) return route(draft, arrow.id, from, to);
 
-  // Someone else's arrow keeps its bends, and each end its place on its shape.
-  const points = (arrow.points ?? []).map(([x, y]) => ({ x: arrow.x + x, y: arrow.y + y }));
+  // An arrow with waypoints, or someone else's, keeps its bends; each end
+  // keeps its place on its shape, or meets it anew from the waypoint.
+  const points = pointsOf(arrow);
   if (points.length < 2) return;
   const follow = (p: Point, now: BoardElement | undefined): Point => {
     const was = now && original.get(now.id);
@@ -325,6 +356,7 @@ function reroute(draft: Draft, arrow: BoardElement, original: Map<string, BoardE
   if (Math.hypot(ds.x - de.x, ds.y - de.y) < 0.01) {
     return setPoints(draft, arrow.id, points.map((p) => ({ x: p.x + ds.x, y: p.y + ds.y })));
   }
+  if (via && last > 1) return routeVia(draft, arrow.id, points.slice(1, last));
   let bends = points.slice(1, last).map((p) => ({ ...p }));
   if (arrow.elbowed) {
     // Segments stay horizontal or vertical: the bend next to an end moves
@@ -378,6 +410,36 @@ export function withConnectors(elements: readonly SyncedElement[], changed: read
     else if (ends.some((id) => id !== null && moved.has(id))) reroute(draft, arrow, original);
   }
   return draft.changed;
+}
+
+// Connectors that run through a shape or note they don't join, among those
+// where the connector or the shape is one of `changed`. A shape around one of
+// the ends doesn't count: there is no way out of it.
+export function crossings(elements: readonly SyncedElement[], changed: readonly BoardElement[]): string[] {
+  const all = live(elements);
+  const byId = new Map(all.map((e) => [e.id, e]));
+  const touched = new Set(changed.map((e) => e.id));
+  const labels = new Map(all.filter((e) => e.type === 'text' && e.containerId).map((e) => [e.containerId!, String(e.originalText ?? e.text)]));
+  const name = (e: BoardElement | undefined) => (e ? `"${(labels.get(e.id) ?? e.text ?? e.type).replace(/\s+/g, ' ').slice(0, 40)}"` : 'a point');
+  const around = (outer: BoardElement, inner: BoardElement | undefined) =>
+    inner !== undefined &&
+    outer.x <= inner.x &&
+    outer.y <= inner.y &&
+    outer.x + outer.width >= inner.x + inner.width &&
+    outer.y + outer.height >= inner.y + inner.height;
+  const shapes = all.filter((e) => isShape(e) || isSticky(e) || e.type === 'image');
+  const warnings: string[] = [];
+  for (const arrow of all.filter(isConnector)) {
+    const [from, to] = [byId.get(boundTo(arrow, 'start') ?? ''), byId.get(boundTo(arrow, 'end') ?? '')];
+    const line = outline(pointsOf(arrow), Boolean(arrow.roundness) && !arrow.elbowed);
+    for (const shape of shapes) {
+      if (shape === from || shape === to || !(touched.has(arrow.id) || touched.has(shape.id))) continue;
+      if (around(shape, from) || around(shape, to) || !crosses(shape, line)) continue;
+      warnings.push(`Connector ${arrow.id} (${name(from)} to ${name(to)}) crosses ${name(shape)} (${shape.id}).`);
+    }
+  }
+  const MOST = 30;
+  return warnings.length > MOST ? [...warnings.slice(0, MOST), `And ${warnings.length - MOST} more crossings.`] : warnings;
 }
 
 // --- Drawing --------------------------------------------------------------
@@ -485,6 +547,13 @@ export function drawDiagram(
     }
   }
 
+  for (const e of input.edges) {
+    const floating = e.via?.length ? [e.from, e.to].find((end) => sized.get(end) && sized.get(end)!.x === undefined) : undefined;
+    if (floating !== undefined) {
+      throw new BoardError(`The edge from "${e.from}" to "${e.to}" has via, so give node "${floating}" its x and y: waypoints are places on the board.`);
+    }
+  }
+
   // Nodes without a position are laid out together, below everything else.
   const nodes = [...sized.values()];
   const free = nodes.filter((n) => n.x === undefined);
@@ -585,22 +654,36 @@ export function updateDiagram(elements: readonly SyncedElement[], changes: Chang
       if (given.length > 0) throw new BoardError(`"${e.id}" is ${kind}: it has no ${given.join(' or ')} to change.`);
     };
     if (isConnector(e)) {
-      refuse('a connector', 'x', 'y', 'width', 'height', 'shape', 'color');
+      refuse('a connector', 'x', 'y', 'width', 'height', 'shape');
       const fields: Partial<BoardElement> = {};
       if (change.style) fields.strokeStyle = change.style;
+      if (change.color) fields.strokeColor = stroke(change.color);
       if (change.arrow) {
         fields.startArrowhead = change.arrow === 'start' || change.arrow === 'both' ? (e.startArrowhead ?? 'arrow') : null;
         fields.endArrowhead = change.arrow === 'end' || change.arrow === 'both' ? (e.endArrowhead ?? 'arrow') : null;
       }
+      if (change.via) {
+        // No waypoints: straight again, whoever drew it.
+        const straight = change.via.length === 0;
+        fields.roundness = straight ? { type: 2 } : null;
+        fields.customData = { ...(e.customData ?? {}), by: 'claude', via: !straight };
+        if (e.elbowed) Object.assign(fields, { elbowed: false, fixedSegments: null, startIsSpecial: null, endIsSpecial: null });
+      }
       if (Object.keys(fields).length > 0) draft.set(e.id, fields);
+      if (change.via?.length) routeVia(draft, e.id, change.via);
+      else if (change.via) {
+        const [from, to] = [draft.get(boundTo(e, 'start')), draft.get(boundTo(e, 'end'))];
+        if (from && to) route(draft, e.id, from, to);
+        else setPoints(draft, e.id, [pointsOf(e)[0], pointsOf(e).at(-1)!]);
+      }
       if (change.text !== undefined) {
-        const points = (e.points ?? []).map(([x, y]) => ({ x: e.x + x, y: e.y + y }));
-        setLabel(draft, e.id, change.text, labelPoint(points, Boolean(e.roundness)));
+        const now = draft.get(e.id)!;
+        setLabel(draft, e.id, change.text, labelPoint(pointsOf(now), Boolean(now.roundness)));
       }
       continue;
     }
     if (e.type === 'text') {
-      refuse('text', 'width', 'height', 'shape', 'color', 'style', 'arrow');
+      refuse('text', 'width', 'height', 'shape', 'color', 'style', 'arrow', 'via');
       const fields: Partial<BoardElement> = { x: change.x ?? e.x, y: change.y ?? e.y };
       if (change.text !== undefined) {
         if (!change.text.trim()) throw new BoardError(`"${e.id}" is text: delete it with delete_from_diagram instead of emptying it.`);
@@ -618,7 +701,7 @@ export function updateDiagram(elements: readonly SyncedElement[], changes: Chang
       continue;
     }
     if (!isShape(e)) throw new BoardError(`"${e.id}" is a ${e.type}: only shapes, text and connectors can be changed.`);
-    refuse('a shape', 'arrow');
+    refuse('a shape', 'arrow', 'via');
 
     const label = labelOf(draft, e.id);
     const text = change.text ?? String(label?.originalText ?? label?.text ?? '');

@@ -250,16 +250,17 @@ describe("Claude's connector", () => {
       await call(claude, 'draw_diagram', {
         board: roomId,
         nodes: [{ key: 'web', text: 'Web', shape: 'ellipse' }, { key: 'db', text: 'Postgres', color: 'blue', group: 'Private' }],
-        edges: [{ from: 'web', to: 'db', text: 'SQL' }],
+        edges: [{ from: 'web', to: 'db', text: 'SQL', color: 'blue' }],
       }),
     );
+    assert.deepEqual(drawn.warnings, []);
     const update = (await editor.next('update')) as Extract<ServerMessage, { type: 'update' }>;
     assert.deepEqual(update.elements.map((e) => e.type).sort(), ['arrow', 'ellipse', 'frame', 'rectangle', 'text', 'text', 'text']);
 
     await call(claude, 'update_diagram', { board: roomId, changes: [{ id: drawn.nodes.db, text: 'Postgres 18' }] });
     const board = data(await call(claude, 'read_board', { board: roomId }));
     assert.deepEqual(board.shapes.map((s: { text: string }) => s.text).sort(), ['Postgres 18', 'Web']);
-    assert.partialDeepStrictEqual(board.connectors, [{ from: drawn.nodes.web, to: drawn.nodes.db, text: 'SQL' }]);
+    assert.partialDeepStrictEqual(board.connectors, [{ from: drawn.nodes.web, to: drawn.nodes.db, text: 'SQL', color: 'blue' }]);
     assert.equal((await call(claude, 'view_board', { board: roomId, column: 'Private' })).content[0].type, 'image');
 
     const wrong = await call(claude, 'draw_diagram', { board: roomId, edges: [{ from: drawn.nodes.web, to: 'nope' }] });
@@ -310,13 +311,14 @@ describe("Claude's connector", () => {
     const wrong: [string, Record<string, unknown>, string][] = [
       ['draw_diagram', { nodes: [{ key: 'b', fontSize: 40 }] }, 'fontSize'],
       ['draw_diagram', { nodes: [{ key: 'b' }], edges: [{ from: 'a', to: 'b', colour: 'blue' }] }, 'colour'],
+      ['draw_diagram', { nodes: [{ key: 'b' }], edges: [{ from: 'a', to: 'b', color: '#12345' }] }, '#rrggbb'],
       ['update_diagram', { changes: [{ id: nodes.a, text: 'B', rotation: 90 }] }, 'rotation'],
       ['add_notes', { notes: [{ text: 'x', size: 2 }] }, 'size'],
     ];
     for (const [tool, args, key] of wrong) {
       const result = await call(claude, tool, { board: roomId, ...args });
       assert.equal(result.isError, true, `${tool} ${key}`);
-      assert.ok(result.content[0].type === 'text' && result.content[0].text.includes(`"${key}"`), key);
+      assert.ok(result.content[0].type === 'text' && result.content[0].text.includes(key), key);
     }
     assert.deepEqual(data(await call(claude, 'read_board', { board: roomId })), before);
 

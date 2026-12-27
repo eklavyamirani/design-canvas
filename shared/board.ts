@@ -52,6 +52,20 @@ export const STICKY_COLORS = {
 } as const;
 export type StickyColor = keyof typeof STICKY_COLORS;
 
+// The same names for lines, in shades of Excalidraw's palette dark enough to
+// read as a line, and two for wires.
+export const LINE_COLORS = {
+  yellow: '#f08c00',
+  orange: '#e8590c',
+  pink: '#c2255c',
+  purple: '#6741d9',
+  blue: '#1971c2',
+  green: '#2f9e44',
+  red: '#e03131',
+  black: '#1e1e1e',
+} as const;
+export type LineColor = keyof typeof LINE_COLORS;
+
 export const STICKY = {
   width: 200,
   height: 200,
@@ -96,6 +110,11 @@ export function boundTo(arrow: BoardElement, end: 'start' | 'end'): string | nul
 export function colorName(background: string | undefined): StickyColor | string {
   const match = Object.entries(STICKY_COLORS).find(([, value]) => value === background);
   return match ? (match[0] as StickyColor) : (background ?? 'none');
+}
+
+export function lineColorName(stroke: unknown): LineColor | string {
+  const match = Object.entries(LINE_COLORS).find(([, value]) => value === stroke);
+  return match ? match[0] : String(stroke ?? 'black');
 }
 
 // The group a sticky's handwriting joins: its innermost group, made when the
@@ -179,6 +198,7 @@ export type ConnectorSummary = {
   // Which ends have an arrowhead.
   arrow: 'end' | 'start' | 'both' | 'none';
   style: string;
+  color: string;
 };
 
 export type BoardSummary = {
@@ -279,6 +299,7 @@ export function summarize(all: readonly BoardElement[]): BoardSummary {
       text: label(e),
       arrow: atStart ? (atEnd ? 'both' : 'start') : atEnd ? 'end' : 'none',
       style: String(e.strokeStyle ?? 'solid'),
+      color: lineColorName(e.strokeColor),
     };
   });
 

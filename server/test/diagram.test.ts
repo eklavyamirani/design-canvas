@@ -4,6 +4,7 @@ import { boundTo, summarize, type BoardElement } from '../../shared/board.ts';
 import { wins, type SyncedElement } from '../../shared/protocol.ts';
 import * as Board from '../src/board.ts';
 import * as Diagram from '../src/diagram.ts';
+import { attachPoint, crosses, focusOf } from '../src/geometry.ts';
 import { toPng, toSvg } from '../src/render.ts';
 import { maxTextWidth, textWidth, wrap } from '../src/text.ts';
 
@@ -81,7 +82,7 @@ describe('drawing a diagram', () => {
       edges: [
         { from: 'a', to: 'b' },
         { from: 'b', to: 'c', text: 'yes' },
-        { from: 'b', to: 'd', text: 'no', style: 'dashed', arrow: 'both' },
+        { from: 'b', to: 'd', text: 'no', style: 'dashed', arrow: 'both', color: 'blue' },
       ],
     });
     const { shapes, connectors, texts, otherElements } = scene.summary;
@@ -89,9 +90,9 @@ describe('drawing a diagram', () => {
     assert.deepEqual(
       connectors.map(({ id: _, ...c }) => c),
       [
-        { from: d.nodes.a, to: d.nodes.b, text: '', arrow: 'end', style: 'solid' },
-        { from: d.nodes.b, to: d.nodes.c, text: 'yes', arrow: 'end', style: 'solid' },
-        { from: d.nodes.b, to: d.nodes.d, text: 'no', arrow: 'both', style: 'dashed' },
+        { from: d.nodes.a, to: d.nodes.b, text: '', arrow: 'end', style: 'solid', color: 'black' },
+        { from: d.nodes.b, to: d.nodes.c, text: 'yes', arrow: 'end', style: 'solid', color: 'black' },
+        { from: d.nodes.b, to: d.nodes.d, text: 'no', arrow: 'both', style: 'dashed', color: 'blue' },
       ],
     );
     assert.deepEqual(texts, [], 'labels are not listed as loose text');
@@ -255,6 +256,80 @@ describe('changing a diagram', () => {
     assert.throws(update({ id: scene.label(a)!.id, text: 'x' }), new RegExp(a));
     assert.throws(update({ id: edge, x: 5 }), /connector: it has no x/);
     assert.throws(update({ id: 'nope' }), /Nothing with id/);
+  });
+});
+
+describe('waypoints and crossings', () => {
+  // A ground wire from the left to a rail on the right, with a button between.
+  const wiring = (via?: { x: number; y: number }[]) => {
+    const scene = new Scene();
+    const d = scene.draw({
+      nodes: [
+        { key: 'gnd', text: 'GND', x: 0, y: 0, width: 120, height: 60 },
+        { key: 'button', text: 'Button 3', x: 300, y: 0, width: 120, height: 60 },
+        { key: 'rail', text: 'Rail', x: 600, y: -200, width: 80, height: 460 },
+        { key: 'board', x: -50, y: -250, width: 800, height: 600 },
+      ],
+      edges: [{ from: 'gnd', to: 'rail', color: 'green', text: 'ground', via }],
+    });
+    const wire = d.connectors[0];
+    const points = () => {
+      const e = scene.elements.get(wire)!;
+      return e.points!.map(([x, y]) => [e.x + x, e.y + y]);
+    };
+    return { scene, d, wire, points, warnings: () => Diagram.crossings(scene.list, [...scene.live]) };
+  };
+  const via = [{ x: 60, y: 150 }, { x: 500, y: 150 }];
+
+  it('warns of a connector that crosses a shape, and not of one led around it', () => {
+    const straight = wiring();
+    assert.equal(straight.warnings().length, 1, 'not of the board that both ends are on');
+    assert.match(straight.warnings()[0], new RegExp(`${straight.wire}.*"GND" to "Rail".*"Button 3"`));
+    assert.deepEqual(Diagram.crossings(straight.scene.list, []), [], 'only of what was changed');
+
+    const around = wiring(via);
+    assert.deepEqual(around.warnings(), []);
+    assert.equal(around.scene.summary.connectors[0].color, 'green');
+    // It leaves GND straight down and meets the rail straight on.
+    assert.deepEqual(around.points(), [[60, 65], [60, 150], [500, 150], [595, 150]]);
+
+    // Moving the button into its way is noticed too.
+    const moved = Diagram.updateDiagram(around.scene.list, [{ id: around.d.nodes.button, x: 300, y: 120 }]);
+    around.scene.apply(moved);
+    assert.equal(Diagram.crossings(around.scene.list, moved).length, 1);
+  });
+
+  it('keeps waypoints when a shape moves, and moves them when both do', () => {
+    const { scene, d, points } = wiring(via);
+    scene.apply(Diagram.updateDiagram(scene.list, [{ id: d.nodes.rail, x: 700, y: -200 }]));
+    assert.deepEqual(points(), [[60, 65], [60, 150], [500, 150], [695, 150]]);
+    scene.apply(Diagram.updateDiagram(scene.list, [{ id: d.nodes.gnd, x: 10, y: 20 }, { id: d.nodes.rail, x: 710, y: -180 }]));
+    assert.deepEqual(points(), [[70, 85], [70, 170], [510, 170], [705, 170]]);
+  });
+
+  it('changes and removes waypoints and color', () => {
+    const { scene, wire, points } = wiring();
+    scene.apply(Diagram.updateDiagram(scene.list, [{ id: wire, via, color: '#123456' }]));
+    assert.equal(points().length, 4);
+    assert.equal(scene.summary.connectors[0].color, '#123456');
+    scene.apply(Diagram.updateDiagram(scene.list, [{ id: wire, via: [] }]));
+    assert.equal(points().length, 2);
+    assert.throws(() => Diagram.updateDiagram(scene.list, [{ id: wire, color: 'none' }]), /not a line color/);
+    assert.throws(() => scene.draw({ nodes: [{ key: 'a' }, { key: 'b' }], edges: [{ from: 'a', to: 'b', via }] }), /give node "a" its x and y/);
+  });
+
+  it('meets every kind of shape at its outline, and aims the editor there', () => {
+    for (const type of ['rectangle', 'ellipse', 'diamond']) {
+      const shape = { id: 's', type, x: 0, y: 0, width: 80, height: 400, version: 1, versionNonce: 1 };
+      const waypoint = { x: -200, y: 60 };
+      const tip = attachPoint(shape, waypoint);
+      assert.equal(tip.y, 60);
+      assert.equal(crosses(shape, [waypoint, tip]), false);
+      assert.equal(crosses(shape, [waypoint, { x: tip.x + 8, y: 60 }]), true);
+      // 140 of 200 above the middle, on the lines between opposite corners.
+      assert.ok(Math.abs(Math.abs(focusOf(shape, waypoint, tip)) - 0.7) < 0.001, type);
+      assert.equal(focusOf(shape, { x: -200, y: 200 }, { x: -5, y: 200 }), 0);
+    }
   });
 });
 
