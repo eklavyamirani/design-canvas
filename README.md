@@ -115,9 +115,9 @@ The collab server is also an MCP server at `/mcp` (`server/src/mcp.ts`), so
 Claude can read and edit boards while you talk to it. Its edits go through the
 open room like an editor's, so every screen showing the board updates live.
 Tools: `list_boards` (the boards you started), `read_board`, `view_board`,
-`create_board`, `draw_diagram`, `update_diagram`, `delete_from_diagram`,
-`add_notes`, `update_note`, `move_note`, `delete_note`, `add_columns`,
-`rename_column`. Claude can open any board whose link you give it.
+`create_board`, `draw_diagram`, `add_elements`, `import_excalidraw`,
+`update_diagram`, `delete_from_diagram`, `add_notes`, `update_note`,
+`move_note`, `delete_note`, `add_columns`, `rename_column`. Claude can open any board whose link you give it.
 
 - **Diagrams** (`server/src/diagram.ts`) are ordinary shapes, with arrows bound
   to them. Claude gives `draw_diagram` nodes and edges; nodes without a position
@@ -126,6 +126,16 @@ Tools: `list_boards` (the boards you started), `read_board`, `view_board`,
   are attached to its shapes, whoever drew it. Connectors follow what Claude
   moves, and go with what it deletes. A group is a frame, so it is listed as a
   column too.
+- **Wiring:** an edge takes a color, and `via`, waypoints that it keeps when
+  shapes move. `draw_diagram` and `update_diagram` return warnings that name
+  connectors running through a shape they don't join.
+- **Free drawing** (`server/src/drawing.ts`): `add_elements` puts shapes, lines
+  and text exactly where Claude says, for what isn't a graph. With `group` they
+  are one drawing, which `read_board` lists as such, only counting the pieces
+  if there are many.
+- **Excalidraw files** (`server/src/import.ts`): `import_excalidraw` adds one to
+  a board, and never replaces what is there. Images, embeds and links other
+  than http(s) are left out. A request is at most 1 MB.
 - **Pictures:** `view_board` draws text in Excalifont
   (`server/fonts/`, made by `server/scripts/merge-font.py`), whatever font the
   board uses. Scripts the font lacks, such as CJK, are gaps in the picture.
