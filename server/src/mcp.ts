@@ -10,7 +10,7 @@ import {
   type BoardElement,
   type StickyColor,
 } from '../../shared/board.ts';
-import { ROOM_ID, type SyncedElement } from '../../shared/protocol.ts';
+import { LIMITS, ROOM_ID, type SyncedElement } from '../../shared/protocol.ts';
 import { AccessCheck, AuthError, MCP_PATH, METADATA_PATH, type Caller, type McpSettings } from './auth.ts';
 import * as Board from './board.ts';
 import * as Diagram from './diagram.ts';
@@ -54,6 +54,19 @@ function scene(room: Room): SyncedElement[] {
   return [...room.elements.values()];
 }
 
+// Stores a tool's edit whole, or refuses it whole.
+function applyAll(room: Room, changed: BoardElement[]): void {
+  const elements = changed as unknown as SyncedElement[];
+  const refusal = room.refusal(elements);
+  if (refusal === 'full') {
+    throw new Board.BoardError(
+      `The board is full: it holds ${LIMITS.elementsPerRoom} elements at most, deleted ones included. Nothing was changed; start another board with create_board.`,
+    );
+  }
+  if (refusal === 'too-large') throw new Board.BoardError('An element is too large to store. Nothing was changed.');
+  room.apply(elements);
+}
+
 export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: Caller; appUrl: string }): McpServer {
   const server = new McpServer({ name: 'design-canvas', version: '1.1.0' }, { instructions: INSTRUCTIONS });
   const boardUrl = (id: string) => `${appUrl}/r/${id}`;
@@ -80,8 +93,7 @@ export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: C
     open(board, (room) => {
       const elements = scene(room);
       const changed = Diagram.withConnectors(elements, change(elements));
-      const refused = room.apply(changed as unknown as SyncedElement[]);
-      if (refused > 0) throw new Board.BoardError('The board is full (element limit reached).');
+      applyAll(room, changed);
       return changed;
     });
 
@@ -199,8 +211,9 @@ export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: C
     run(async ({ title, columns }: { title?: string; columns?: string[] }) => {
       const id = await rooms.create(caller.sub);
       await rooms.use(id, (room) => {
-        if (title) room.apply(Board.addTitle(scene(room), title) as unknown as SyncedElement[]);
-        if (columns?.length) room.apply(Board.addColumns(scene(room), columns) as unknown as SyncedElement[]);
+        const heading = title ? Board.addTitle(scene(room), title) : [];
+        const frames = columns?.length ? Board.addColumns([...scene(room), ...(heading as unknown as SyncedElement[])], columns) : [];
+        applyAll(room, [...heading, ...frames]);
       });
       return [json({ id, url: boardUrl(id) })];
     }),

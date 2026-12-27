@@ -111,6 +111,14 @@ export class Room {
     return rejected;
   }
 
+  // Why apply() would refuse some of these edits, or null if it would take
+  // them all, for callers whose edit must not be stored in part.
+  refusal(elements: SyncedElement[]): 'too-large' | 'full' | null {
+    if (!elements.every((e) => isSyncedElement(e) && fitsLimit(e))) return 'too-large';
+    const added = new Set(elements.map((e) => e.id).filter((id) => !this.elements.has(id)));
+    return added.size > 0 && this.elements.size + added.size > LIMITS.elementsPerRoom ? 'full' : null;
+  }
+
   private merge(elements: unknown[]): { accepted: SyncedElement[]; rejected: number } {
     const accepted: SyncedElement[] = [];
     let rejected = 0;
@@ -261,10 +269,12 @@ export class Rooms {
       const opening = this.open.get(id) ?? this.openRoom(id);
       const room = await opening;
       if (this.open.get(id) !== opening) continue;
-      const result = fn(room);
-      // With edits, the flush they scheduled closes it once they are saved.
-      if (room.peers.size === 0) room.closeIfIdle();
-      return result;
+      try {
+        return fn(room);
+      } finally {
+        // With edits, the flush they scheduled closes it once they are saved.
+        if (room.peers.size === 0) room.closeIfIdle();
+      }
     }
   }
 

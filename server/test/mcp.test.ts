@@ -8,7 +8,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { exportJWK, generateKeyPair, SignJWT, type CryptoKey } from 'jose';
 import { WebSocket } from 'ws';
-import type { ServerMessage } from '../../shared/protocol.ts';
+import { LIMITS, type ServerMessage } from '../../shared/protocol.ts';
 
 // Claude's connector end to end: a stand-in Pocket ID (discovery, JWKS,
 // userinfo), the real collab server, the SDK's own MCP client, and an editor
@@ -266,6 +266,38 @@ describe("Claude's connector", () => {
     assert.equal(wrong.isError, true);
     await call(claude, 'delete_from_diagram', { board: roomId, ids: [drawn.nodes.web] });
     assert.deepEqual(data(await call(claude, 'read_board', { board: roomId })).connectors, []);
+    editor.ws.close();
+    await claude.close();
+  });
+
+  it('stores a diagram whole or not at all when the board is nearly full', async () => {
+    const roomId = await createRoom();
+    const filler = new Editor(roomId);
+    await filler.next('init');
+    const editor = new Editor(roomId);
+    await editor.next('init');
+    // Three places left. Deleted elements take up places too.
+    const elements = Array.from({ length: LIMITS.elementsPerRoom - 3 }, (_, i) => ({ id: `f${i}`, type: 'freedraw', version: 1, versionNonce: 1, isDeleted: i > 0, x: 0, y: 0, width: 1, height: 1 }));
+    filler.ws.send(JSON.stringify({ type: 'update', elements }));
+    await editor.next('update');
+
+    const claude = await connect();
+    const nodes = [{ key: 'a', text: 'A' }, { key: 'b', text: 'B' }];
+    const refused = await call(claude, 'draw_diagram', { board: roomId, nodes, edges: [{ from: 'a', to: 'b' }] });
+    assert.equal(refused.isError, true);
+    assert.match(data(refused).error, /board is full/);
+    assert.deepEqual(data(await call(claude, 'read_board', { board: roomId })).shapes, []);
+
+    // What fits still goes in, and is the first the editor hears of.
+    const drawn = data(await call(claude, 'draw_diagram', { board: roomId, nodes: [{ key: 'c', text: 'C' }] }));
+    const update = (await editor.next('update')) as Extract<ServerMessage, { type: 'update' }>;
+    assert.deepEqual(update.elements.map((e) => e.type), ['rectangle', 'text']);
+    // So do changes to what is there, on a full board.
+    await call(claude, 'draw_diagram', { board: roomId, nodes: [{ key: 'd' }] });
+    assert.equal((await call(claude, 'draw_diagram', { board: roomId, nodes: [{ key: 'e' }] })).isError, true);
+    assert.ok(!(await call(claude, 'update_diagram', { board: roomId, changes: [{ id: drawn.nodes.c, x: 900, y: 900 }] })).isError);
+    assert.ok(!(await call(claude, 'delete_from_diagram', { board: roomId, ids: [drawn.nodes.c] })).isError);
+    filler.ws.close();
     editor.ws.close();
     await claude.close();
   });
