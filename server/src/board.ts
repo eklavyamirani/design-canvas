@@ -302,6 +302,7 @@ export function addTitle(elements: readonly SyncedElement[], title: string): Boa
       autoResize: true,
       lineHeight: STICKY.lineHeight,
       index,
+      customData: { title: true },
     }),
   ];
 }

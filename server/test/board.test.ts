@@ -4,6 +4,8 @@ import { isSticky, stickyParts, summarize, type BoardElement } from '../../share
 import type { SyncedElement } from '../../shared/protocol.ts';
 import { wins } from '../../shared/protocol.ts';
 import * as Board from '../src/board.ts';
+import { updateDiagram } from '../src/diagram.ts';
+import { addElements } from '../src/drawing.ts';
 import { toPng, toSvg } from '../src/render.ts';
 import { attachInk } from '../../src/board/ink.ts';
 
@@ -60,6 +62,26 @@ describe('board edits', () => {
     const text = scene.board.find((e) => e.containerId === note.id)!;
     assert.equal(text.x, note.x + 12);
     assert.equal(text.frameId, note.frameId);
+  });
+
+  it('keeps its title whatever order it is loaded in, and whatever else is written', () => {
+    const scene = new Scene();
+    const loose = (text: string) => addElements(scene.list, [{ type: 'text', x: 0, y: -500, text }]).changed;
+    // Even below a text that was there before it.
+    scene.apply(loose('Scribble'));
+    assert.equal(summarize(scene.board).title, 'Scribble', 'an older board: the first text by index');
+    scene.apply(loose('Later'));
+    assert.equal(summarize(scene.board.reverse()).title, 'Scribble');
+    scene.apply(Board.addTitle(scene.list, 'Trip'));
+    assert.equal(summarize(scene.board).title, 'Trip');
+    assert.equal(summarize(scene.board.reverse()).title, 'Trip');
+    assert.deepEqual(summarize(scene.board.reverse()), summarize(scene.board));
+
+    // Renamed, it is still the title.
+    const title = scene.board.find((e) => e.text === 'Trip')!;
+    scene.apply(updateDiagram(scene.list, [{ id: title.id, text: 'Trip to Oslo' }]));
+    assert.equal(summarize(scene.board.reverse()).title, 'Trip to Oslo');
+    assert.equal(summarize([]).title, null);
   });
 
   it('edits text and color, and deletes a note with its parts', () => {
