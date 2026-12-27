@@ -231,6 +231,9 @@ export type ConnectorSummary = {
 };
 
 export type BoardSummary = {
+  // The text create_board marked as the title; else the first text by index,
+  // which doesn't depend on the order elements were loaded in.
+  title: string | null;
   columns: ColumnSummary[];
   // Sticky notes on the canvas outside any column.
   notes: NoteSummary[];
@@ -270,8 +273,14 @@ function textOf(element: BoardElement): string {
   return String(element.originalText ?? element.text ?? '');
 }
 
+function byIndex(a: BoardElement, b: BoardElement): number {
+  if (!a.index || !b.index) return a.index ? -1 : b.index ? 1 : 0;
+  return a.index < b.index ? -1 : a.index > b.index ? 1 : 0;
+}
+
 export function summarize(all: readonly BoardElement[]): BoardSummary {
-  const elements = all.filter((e) => !e.isDeleted);
+  // In the order they are painted: the database returns them in any order.
+  const elements = all.filter((e) => !e.isDeleted).sort(byIndex);
   const byId = new Map(elements.map((e) => [e.id, e]));
   const frames = elements.filter(isColumn).sort((a, b) => a.x - b.x || a.y - b.y);
   const stickies = elements.filter(isSticky);
@@ -393,5 +402,7 @@ export function summarize(all: readonly BoardElement[]): BoardSummary {
     } else if (e.type === 'freedraw') looseStrokes++;
     else otherElements++;
   }
-  return { columns, notes, shapes, connectors, texts, lines, drawings, looseStrokes, otherElements };
+  const marked = elements.find((e) => e.type === 'text' && e.customData?.title === true && textOf(e));
+  const title = marked ? textOf(marked) : (texts[0]?.text ?? null);
+  return { title, columns, notes, shapes, connectors, texts, lines, drawings, looseStrokes, otherElements };
 }

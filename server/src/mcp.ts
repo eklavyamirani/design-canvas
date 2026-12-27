@@ -137,7 +137,7 @@ export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: C
           id: info.id,
           url: boardUrl(info.id),
           updatedAt: info.updatedAt,
-          title: summary.texts[0]?.text.slice(0, 80) ?? null,
+          title: summary.title?.slice(0, 80) ?? null,
           columns: summary.columns.map((c) => `${c.name} (${c.notes.length})`),
           notesOutsideColumns: summary.notes.length,
         });

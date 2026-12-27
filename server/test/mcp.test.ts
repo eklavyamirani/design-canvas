@@ -359,6 +359,7 @@ describe("Claude's connector", () => {
     const board = data(await call(claude, 'read_board', { board: made.url }));
     assert.deepEqual(board.columns.map((c: { name: string }) => c.name), ['Need', 'Got']);
     assert.deepEqual(board.texts.map((t: { text: string }) => t.text), ['Groceries']);
+    assert.ok(data(await call(claude, 'list_boards')).boards.some((b: { id: string; title: string }) => b.id === made.id && b.title === 'Groceries'));
     await claude.close();
   });
 });
