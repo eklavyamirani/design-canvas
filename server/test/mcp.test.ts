@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
+import { readFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { after, before, describe, it } from 'node:test';
@@ -326,12 +327,28 @@ describe("Claude's connector", () => {
 
     // Arguments of the tools themselves, all of them.
     const { tools } = await claude.listTools();
-    assert.equal(tools.length, 14);
+    assert.equal(tools.length, 15);
     for (const tool of tools) {
       assert.equal(tool.inputSchema.additionalProperties, false, tool.name);
     }
     const result = await call(claude, 'list_boards', { limit: 5 });
     assert.ok(result.isError && result.content[0].type === 'text' && result.content[0].text.includes('"limit"'));
+    await claude.close();
+  });
+
+  it('imports an Excalidraw file, whole or not at all', async () => {
+    const roomId = await createRoom();
+    const editor = new Editor(roomId);
+    await editor.next('init');
+    const claude = await connect();
+    const content = await readFile(new URL('fixtures/macropad-wiring.excalidraw', import.meta.url), 'utf8');
+    const bad = await call(claude, 'import_excalidraw', { board: roomId, content: content.slice(0, -100) });
+    assert.ok(bad.isError && data(bad).error.includes('not valid JSON'));
+    const result = data(await call(claude, 'import_excalidraw', { board: roomId, content }));
+    assert.deepEqual(result.added, { text: 26, rectangle: 21, arrow: 13, ellipse: 130, line: 4 });
+    const update = (await editor.next('update')) as Extract<ServerMessage, { type: 'update' }>;
+    assert.equal(update.elements.length, 194);
+    editor.ws.close();
     await claude.close();
   });
 

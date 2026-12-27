@@ -17,6 +17,7 @@ import { AccessCheck, AuthError, MCP_PATH, METADATA_PATH, type Caller, type McpS
 import * as Board from './board.ts';
 import * as Diagram from './diagram.ts';
 import { addElements, type ElementInput, type Place } from './drawing.ts';
+import { importExcalidraw } from './import.ts';
 import { toPng } from './render.ts';
 import type { Room, Rooms } from './rooms.ts';
 
@@ -30,7 +31,7 @@ const MAX_NOTE_IMAGES = 8;
 
 const INSTRUCTIONS = `The owner's boards on Design Canvas: an Excalidraw whiteboard with diagrams (shapes joined by connectors), sticky notes, Kanban columns (frames) and handwriting from an Apple Pencil. Each board is a shared room at a URL like ${'<app>/r/<id>'}; pass that URL or the id as "board".
 Start with list_boards, or the board URL the owner gives you, then read_board: it lists shapes and the connectors between them, columns with their notes in order, notes outside columns, and other text. Notes written by hand come back as pictures as well: read the handwriting from them, and call view_board to see the whole canvas or one note close up.
-To draw a flowchart, architecture, state machine, mind map or any other diagram, use draw_diagram with all its nodes and edges in one call (after create_board for a new board). Leave out positions and it is laid out for you; or give every node a position, for a wiring diagram say, and run edges around things with via. Then read the warnings, check it with view_board, and fix it with update_diagram and delete_from_diagram. For what is not a graph, such as a floor plan or a close-up of a part, use add_elements, which puts every element exactly where you say. Use notes for lists and Kanban, not for diagrams.
+To draw a flowchart, architecture, state machine, mind map or any other diagram, use draw_diagram with all its nodes and edges in one call (after create_board for a new board). Leave out positions and it is laid out for you; or give every node a position, for a wiring diagram say, and run edges around things with via. Then read the warnings, check it with view_board, and fix it with update_diagram and delete_from_diagram. For what is not a graph, such as a floor plan or a close-up of a part, use add_elements, which puts every element exactly where you say. An Excalidraw file goes on a board with import_excalidraw. Use notes for lists and Kanban, not for diagrams.
 Changes appear live on every screen showing the board. Keep notes and labels short. Ids come from read_board.`;
 
 const colorEnum = z.enum(Object.keys(STICKY_COLORS) as [StickyColor, ...StickyColor[]]);
@@ -339,6 +340,26 @@ export function buildServer({ rooms, caller, appUrl }: { rooms: Rooms; caller: C
       await edit(b, (before) => (added = addElements(before, elements, { group, place })).changed);
       const { ids, drawing, bounds: at, warnings } = added!;
       return [json({ ...(drawing ? { drawing } : { ids }), bounds: at, warnings })];
+    }),
+  );
+
+  server.registerTool(
+    'import_excalidraw',
+    {
+      description:
+        'Add the drawing in an .excalidraw file, or copied from Excalidraw, to a board. What is on the board stays as it is. Images and embeds are left out. Returns how many elements of each type it added, where, and warnings.',
+      inputSchema: z.strictObject({
+        board,
+        content: z.string().min(1).describe('The whole text of the file (JSON), up to about 1 MB'),
+        place: placeEnum.optional().describe('Default below: moved, as a whole, clear of what is on the board. absolute: at the coordinates in the file'),
+      }),
+      annotations: WRITE,
+    },
+    run(async ({ board: b, content, place }: { board: string; content: string; place?: Place }) => {
+      let imported: ReturnType<typeof importExcalidraw> | undefined;
+      await edit(b, (before) => (imported = importExcalidraw(before, content, place)).changed);
+      const { counts, bounds: at, warnings } = imported!;
+      return [json({ added: counts, bounds: at, warnings })];
     }),
   );
 
